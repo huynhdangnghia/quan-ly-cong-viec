@@ -52,8 +52,9 @@ function reset() {
 function stored() { return JSON.parse(localStorage.getItem(KEY) || '{"tasks":[],"prefs":{}}'); }
 
 async function open(ns) {
-  await new Promise(function (resolve) {
-    frame.onload = resolve;
+  await new Promise(function (resolve, reject) {
+    var late = setTimeout(function () { reject(new Error('the app page did not load within 15 s')); }, 15000);
+    frame.onload = function () { clearTimeout(late); resolve(); };
     frame.src = '../index.html?ns=' + encodeURIComponent(ns || NS) + '&r=' + Math.random();
   });
   W = frame.contentWindow;
@@ -531,6 +532,175 @@ test('edits are saved when the app goes to the background; Hủy still takes the
   assert.equal(task('a').notes, 'cũ');
 });
 
+test('closing with ✕ after a draft, with nothing typed since, still offers to undo the edits', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A mới');
+  hide(true); // saved as a draft
+  hide(false);
+  $('#task-dialog [data-close]').click();
+  assert.ok(toastShown() && /Đã lưu/.test($('#toast').textContent), $('#toast').textContent);
+  $('#toast .toast-undo').click();
+  assert.equal(task('a').title, 'A');
+});
+
+test('a draft is not saved again over what another tab changed since', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A tab 1');
+  hide(true); // saved as a draft
+  hide(false);
+  fromOtherTab(function (tasks) { Object.assign(tasks[0], { title: 'A tab 2', updatedAt: 9e12 }); });
+  await waitFor(function () { return $('.card[data-id="a"] .card-title').textContent === 'A tab 2'; }, 'the other tab\'s change on screen');
+  hide(true); // this tab goes to the background again, or is closed, with the editor still open
+  assert.equal(task('a').title, 'A tab 2', 'not overwritten by the same draft');
+  assert.equal(task('a').updatedAt, 9e12, 'nothing written at all');
+  hide(false);
+  $('#task-dialog').requestClose();
+  assert.equal(task('a').title, 'A tab 2', 'closing does not write the old draft over it either');
+  assert.ok(!toastShown(), 'nothing from this editor is left to undo');
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A tab 1 lần nữa');
+  $('#task-dialog').requestClose();
+  assert.equal(task('a').title, 'A tab 1 lần nữa', 'a new edit here is written as usual');
+});
+
+test('a step typed but not yet added is drafted once, and keeps its id when added', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-check-new'), 'Bước mới');
+  hide(true);
+  hide(false);
+  var first = task('a');
+  assert.deepEqual(first.checklist.map(function (c) { return c.text; }), ['Bước mới'], 'in the draft');
+  hide(true);
+  hide(false);
+  assert.equal(task('a').updatedAt, first.updatedAt, 'nothing new to write the second time');
+  key($('#f-check-new'), 'Enter');
+  $('#task-dialog').requestClose();
+  assert.deepEqual(task('a').checklist.map(function (c) { return c.id + ':' + c.text; }), [first.checklist[0].id + ':Bước mới']);
+});
+
+test('steps typed but not added in two visits to the editor get different ids', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-check-new'), 'Bước 1');
+  $('#task-dialog').requestClose();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-check-new'), 'Bước 2');
+  $('#task-dialog').requestClose();
+  var ids = task('a').checklist.map(function (c) { return c.id; });
+  assert.equal(ids.length, 2, JSON.stringify(task('a').checklist));
+  assert.ok(ids[0] !== ids[1], 'the same id twice: ' + ids[0]);
+});
+
+test('Hủy takes a draft back field by field: what another tab changed since stays', async function () {
+  seed([T({ id: 'a', title: 'A', notes: 'cũ' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A mới');
+  typeInto($('#f-notes'), 'mới');
+  hide(true);
+  hide(false);
+  fromOtherTab(function (tasks) { Object.assign(tasks[0], { notes: 'tab 2', priority: 3, updatedAt: 9e12 }); });
+  await waitFor(function () { return $('.card[data-id="a"]').classList.contains('prio-3'); }, 'the other tab\'s change on screen');
+  $('#f-cancel').click();
+  var t = task('a');
+  assert.equal(t.title, 'A', 'the drafted title is taken back');
+  assert.equal(t.notes, 'tab 2', 'the notes the other tab wrote since stay');
+  assert.equal(t.priority, 3, 'and so does its priority');
+});
+
+test('undoing kept changes puts a moved card back in its old column and place', async function () {
+  seed([T({ id: 'a', title: 'A', order: 1 }), T({ id: 'b', title: 'B', order: 2 }), T({ id: 'c', title: 'C', order: 3 })]);
+  await open();
+  $('.card[data-id="b"]').click();
+  $('#task-form input[name="status"][value="done"]').click();
+  $('#task-dialog [data-close]').click();
+  assert.deepEqual(titles(cardsIn('done')), ['B']);
+  $('#toast .toast-undo').click();
+  assert.deepEqual(titles(cardsIn('todo')), ['A', 'B', 'C'], 'back between A and C');
+  assert.equal(task('b').status, 'todo');
+  assert.equal(task('b').order, 2);
+  assert.equal(task('b').completedAt, null);
+});
+
+test('Hủy after a draft that moved the card puts it back in its old column and place', async function () {
+  seed([T({ id: 'a', title: 'A', order: 1 }), T({ id: 'b', title: 'B', order: 2 }), T({ id: 'c', title: 'C', order: 3 })]);
+  await open();
+  $('.card[data-id="b"]').click();
+  $('#task-form input[name="status"][value="doing"]').click();
+  hide(true);
+  assert.equal(task('b').status, 'doing', 'the draft moved it');
+  hide(false);
+  $('#f-cancel').click();
+  assert.deepEqual(titles(cardsIn('todo')), ['A', 'B', 'C']);
+  assert.equal(task('b').order, 2);
+});
+
+test('undoing kept changes takes back only what was edited here, not another tab\'s change', async function () {
+  seed([T({ id: 'a', title: 'A', notes: '' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'tab 1');
+  fromOtherTab(function (tasks) { Object.assign(tasks[0], { title: 'A tab 2', updatedAt: 9e12 }); });
+  await waitFor(function () { return $('.card[data-id="a"] .card-title').textContent === 'A tab 2'; }, 'the other tab\'s change on screen');
+  $('#task-dialog [data-close]').click();
+  $('#toast .toast-undo').click();
+  assert.equal(task('a').notes, '', 'the notes edited here are taken back');
+  assert.equal(task('a').title, 'A tab 2', 'the other tab\'s title stays');
+});
+
+test('Lưu after a draft, on a task deleted in another tab meanwhile, offers it back with the edits', async function () {
+  seed([T({ id: 'a', title: 'A' }), T({ id: 'b', title: 'B' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A mới');
+  hide(true); // saved as a draft
+  hide(false);
+  fromOtherTab(function (tasks) { tasks.splice(0, 1); });
+  await waitFor(function () { return !$('.card[data-id="a"]'); }, 'the deletion on screen');
+  $('#task-form').requestSubmit();
+  assert.ok(toastShown() && /xóa/.test($('#toast').textContent), $('#toast').textContent);
+  $('#toast .toast-undo').click();
+  assert.equal(task('a') && task('a').title, 'A mới');
+});
+
+test('undoing kept changes leaves alone a drafted field another tab changed since', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A tab 1');
+  hide(true); // saved as a draft
+  hide(false);
+  fromOtherTab(function (tasks) { Object.assign(tasks[0], { title: 'A tab 2', updatedAt: 9e12 }); });
+  await waitFor(function () { return $('.card[data-id="a"] .card-title').textContent === 'A tab 2'; }, 'the other tab\'s change on screen');
+  $('#task-form input[name="priority"][value="3"]').click();
+  $('#task-dialog [data-close]').click();
+  assert.equal(task('a').priority, 3);
+  assert.equal(task('a').title, 'A tab 2', 'the draft is not written again');
+  $('#toast .toast-undo').click();
+  assert.equal(task('a').priority, 0, 'the priority set here is taken back');
+  assert.equal(task('a').title, 'A tab 2', 'the other tab\'s title stays');
+});
+
+test('a task deleted in another tab while moved in the editor comes back in its new column', async function () {
+  seed([T({ id: 'a', title: 'A' }), T({ id: 'b', title: 'B' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  $('#task-form input[name="status"][value="doing"]').click();
+  fromOtherTab(function (tasks) { tasks.splice(0, 1); });
+  await waitFor(function () { return !$('.card[data-id="a"]'); }, 'the deletion on screen');
+  $('#task-dialog [data-close]').click();
+  $('#toast .toast-undo').click();
+  assert.equal(task('a') && task('a').status, 'doing');
+  assert.deepEqual(titles(cardsIn('doing')), ['A']);
+});
+
 // ---------- finding things ----------
 test('search matches without accents', async function () {
   seed([T({ id: 'a', title: 'Gửi báo cáo' }), T({ id: 'b', title: 'Mua sữa' })]);
@@ -838,18 +1008,52 @@ test('Esc in quick add clears the text and the error state', async function () {
   assert.ok(!input.hasAttribute('aria-invalid'), 'error state cleared');
 });
 
-test('the undo message stays while keyboard focus is on it, even after the pointer leaves', async function () {
+test('the undo message stays while the mouse is over it or keyboard focus is on it', async function () {
+  seed([T({ id: 'a', title: 'A' }), T({ id: 'b', title: 'B' })]);
+  await open();
+  $('.card[data-id="a"]').focus();
+  key($('.card[data-id="a"]'), 'Delete');
+  var box = $('#toast');
+  box.dispatchEvent(new W.PointerEvent('pointerenter', { pointerType: 'mouse' }));
+  $('.card[data-id="b"]').focus();
+  key($('.card[data-id="b"]'), 'Delete'); // the next message shows up under the mouse
+  await sleep(7600);
+  assert.ok(toastShown() && /B/.test(box.textContent), 'kept while the mouse is over it: ' + box.textContent);
+  $('#toast .toast-undo').focus();
+  box.dispatchEvent(new W.PointerEvent('pointerleave', { pointerType: 'mouse' }));
+  await sleep(7600);
+  assert.ok(toastShown(), 'kept while keyboard focus is on it, after the mouse left');
+  assert.equal(D.activeElement, $('#toast .toast-undo'));
+});
+
+test('the undo message goes by itself once the mouse has left it', async function () {
   seed([T({ id: 'a', title: 'A' })]);
   await open();
   $('.card[data-id="a"]').focus();
   key($('.card[data-id="a"]'), 'Delete');
   var box = $('#toast');
-  $('#toast .toast-undo').focus();
+  box.dispatchEvent(new W.PointerEvent('pointerenter', { pointerType: 'mouse' }));
+  box.dispatchEvent(new W.PointerEvent('pointerleave', { pointerType: 'mouse' }));
+  await waitFor(function () { return !toastShown(); }, 'the message to go', 7600);
+});
+
+test('on a touch screen, the message that answers Hoàn tác still hides by itself', async function () {
+  seed([T({ id: 'a', title: 'Gốc' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'Đã sửa');
+  $('#task-dialog [data-close]').click();
+  $('.card[data-id="a"] .card-check').click(); // a newer change, so Hoàn tác answers with a message
+  var box = $('#toast');
+  // A tap: touch pointer events, then the mouse events the browser makes up for it (with no mouseleave).
+  box.dispatchEvent(new W.PointerEvent('pointerover', { pointerType: 'touch', bubbles: true }));
+  box.dispatchEvent(new W.PointerEvent('pointerenter', { pointerType: 'touch' }));
+  box.dispatchEvent(new W.PointerEvent('pointerleave', { pointerType: 'touch' }));
+  box.dispatchEvent(new W.MouseEvent('mouseover', { bubbles: true }));
   box.dispatchEvent(new W.MouseEvent('mouseenter'));
-  box.dispatchEvent(new W.MouseEvent('mouseleave'));
-  await sleep(7600);
-  assert.ok(toastShown(), 'still shown');
-  assert.equal(D.activeElement, $('#toast .toast-undo'));
+  $('#toast .toast-undo').click();
+  assert.ok(/sửa tiếp/.test(box.textContent), box.textContent);
+  await waitFor(function () { return !toastShown(); }, 'the message to hide by itself', 6000);
 });
 
 test('a board saved by the first version under its old name opens with its tasks', async function () {
@@ -858,6 +1062,29 @@ test('a board saved by the first version under its old name opens with its tasks
   await open('e2e-Cu');
   assert.deepEqual(titles(cardsIn('todo')), ['Từ bản đầu']);
   assert.ok(localStorage.getItem('qlcv:v1:e2e-cu'), 'now kept under the new name');
+  assert.ok(localStorage.getItem('qlcv:v1:e2e-Cu'), 'the old copy is left alone');
+});
+
+test('a first-version board brings its settings when its new name holds nothing yet', async function () {
+  reset();
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [{ id: 'o', title: 'Từ bản đầu' }], prefs: { view: 'list' } }));
+  await open('e2e-Cu');
+  assert.ok(!$('#list').hidden, 'its list view');
+});
+
+test('a first-version board is merged in once, even when its new name already holds a board', async function () {
+  reset();
+  localStorage.setItem('qlcv:v1:e2e-cu', JSON.stringify({ tasks: [{ id: 'n', title: 'Mới', order: 1 }] }));
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [{ id: 'o', title: 'Từ bản đầu', order: 2 }], prefs: { view: 'list' } }));
+  await open('e2e-Cu');
+  assert.ok(!$('#board').hidden, 'the board under the new name keeps its own settings');
+  assert.deepEqual(titles(cardsIn('todo')), ['Mới', 'Từ bản đầu']);
+  await open('e2e-Cu');
+  assert.deepEqual(titles(cardsIn('todo')), ['Mới', 'Từ bản đầu'], 'opened again without a change: both still there');
+  $('.card[data-id="o"]').focus();
+  key($('.card[data-id="o"]'), 'Delete');
+  await open('e2e-Cu');
+  assert.deepEqual(titles(cardsIn('todo')), ['Mới'], 'deleted after the merge, it does not come back');
   assert.ok(localStorage.getItem('qlcv:v1:e2e-Cu'), 'the old copy is left alone');
 });
 

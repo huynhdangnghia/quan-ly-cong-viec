@@ -17,6 +17,7 @@ SW = ROOT / "sw.js"
 INDEX = ROOT / "index.html"
 STAMP = re.compile(r"\?v=[0-9a-z]*")
 VERSION = re.compile(r"const VERSION = '([^']*)'")
+TEXT = (".html", ".js", ".css", ".webmanifest", ".svg", ".json")
 
 
 def shell_lists(sw_text):
@@ -35,6 +36,8 @@ def compute():
     digest = hashlib.sha256()
     for name in sorted(set(files + versioned)):
         data = (ROOT / name).read_bytes()
+        if name.endswith(TEXT):  # the same text with Windows line endings is the same file
+            data = data.replace(b"\r\n", b"\n")
         if name == "index.html":  # its own stamps are not part of what it is
             data = STAMP.sub("", data.decode("utf-8")).encode("utf-8")
         digest.update(name.encode("utf-8") + b"\0" + data + b"\0")
@@ -46,30 +49,40 @@ def page_refs(html):
     return re.findall(r'(?:src|href)="(assets/[^"?]+\.(?:css|js))(?:\?v=([0-9a-z]*))?"', html)
 
 
+def write(path, text):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:  # Unix line endings on every system
+        f.write(text)
+
+
 def main():
     version, versioned, sw = compute()
     html = INDEX.read_text(encoding="utf-8")
     refs = page_refs(html)
+    loaded = sorted(set(p for p, _ in refs))
+    if loaded != sorted(versioned):
+        # Stamping cannot fix this: a file the page needs would not be kept for offline use, or one is
+        # kept that the page never asks for.
+        for path in sorted(set(loaded) - set(versioned)):
+            print("FAIL index.html loads %s, which sw.js does not keep: add it to VERSIONED in sw.js" % path)
+        for path in sorted(set(versioned) - set(loaded)):
+            print("FAIL sw.js VERSIONED lists %s, which index.html does not load" % path)
+        return 1
     current = VERSION.search(sw)
-    problems = []
-    if sorted(p for p, _ in refs) != sorted(versioned):
-        problems.append("index.html loads %s but sw.js VERSIONED lists %s"
-                        % (sorted(p for p, _ in refs), sorted(versioned)))
-    if not current or current.group(1) != version or any(v != version for _, v in refs):
-        problems.append("the stamp is out of date: the files are now version %s" % version)
+    stale = not current or current.group(1) != version or any(v != version for _, v in refs)
 
     if "--check" in sys.argv[1:]:
-        for p in problems:
-            print("FAIL " + p + "\n       run: python3 tools/stamp.py")
-        if not problems:
+        if stale:
+            print("FAIL the stamp is out of date: the files are now version %s\n       run: python3 tools/stamp.py"
+                  % version)
+        else:
             print("ok   index.html and sw.js carry the files' version (%s)" % version)
-        return 1 if problems else 0
+        return 1 if stale else 0
 
     for path in versioned:
         html = re.sub(r'((?:src|href)="' + re.escape(path) + r')(?:\?v=[0-9a-z]*)?"',
                       lambda m: m.group(1) + '?v=' + version + '"', html)
-    INDEX.write_text(html, encoding="utf-8")
-    SW.write_text(VERSION.sub("const VERSION = '%s'" % version, sw, count=1), encoding="utf-8")
+    write(INDEX, html)
+    write(SW, VERSION.sub("const VERSION = '%s'" % version, sw, count=1))
     print("stamped version %s" % version)
     return 0
 

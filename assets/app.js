@@ -45,7 +45,7 @@
   let state = { tasks: [], prefs: C.defaultPrefs() };
   const ui = {
     filter: 'all', tag: null, query: '', showAllDone: false, showDoneGroup: false,
-    draftChecklist: [], dragId: null, lastToday: C.todayKey()
+    draftChecklist: [], pendingStepId: null, dragId: null, lastToday: C.todayKey()
   };
   const SORT_HINT = 'Đang sắp xếp tự động. Chọn “Thủ công (kéo thả)” ở mục Sắp xếp để tự xếp thứ tự.';
 
@@ -68,26 +68,43 @@
   // ---------- storage ----------
   function load() {
     let raw = null;
-    let moved = false;
+    let legacy = null;
     try {
       raw = localStorage.getItem(KEY);
-      if (raw == null && LEGACY_KEY) {
-        raw = localStorage.getItem(LEGACY_KEY);
-        moved = raw != null;
-      }
+      if (LEGACY_KEY && movedIn().indexOf(LEGACY_KEY) < 0) legacy = localStorage.getItem(LEGACY_KEY);
     } catch (e) {
       return 'Trình duyệt đang chặn bộ nhớ (localStorage), việc sẽ không được lưu lại.';
     }
     const r = C.loadState(raw, Date.now());
     state = r.state;
+    if (legacy != null) mergeLegacy(legacy, raw == null || r.error === 'corrupt');
     if (r.error === 'corrupt') {
       // Never silently throw away what was there: park it under another key first.
       try { localStorage.setItem(KEY + ':corrupt-' + Date.now(), raw); } catch (e) { /* storage full */ }
       save();
       return 'Dữ liệu đã lưu bị hỏng nên đã được cất riêng một bản. Bắt đầu với bảng trống.';
     }
-    if (moved) save(); // from now on under the new name; the old copy stays where it was
     return null;
+  }
+
+  // A board the first version kept under its old name is brought into this one once, even if this one
+  // already has tasks; never twice, so a task deleted since stays deleted. The old copy stays where it is.
+  const MOVED_KEY = KEY + ':moved-in';
+  function movedIn() {
+    try {
+      const list = JSON.parse(localStorage.getItem(MOVED_KEY) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch (e) {
+      return [];
+    }
+  }
+  function mergeLegacy(raw, fresh) {
+    const old = C.loadState(raw, Date.now());
+    if (old.error) return; // unreadable: leave it alone
+    state.tasks = C.mergeTasks(state.tasks, old.state.tasks).tasks;
+    if (fresh) state.prefs = old.state.prefs; // nothing here yet: the old board as it was
+    if (!save()) return; // not stored: the next visit merges it again
+    try { localStorage.setItem(MOVED_KEY, JSON.stringify(movedIn().concat(LEGACY_KEY))); } catch (e) { /* storage full */ }
   }
 
   /** Write to localStorage. A failure shows a banner that stays until a later save works. */
@@ -636,19 +653,21 @@
     $('#f-tags').value = t.tags.join(', ');
     $('#f-notes').value = t.notes;
     $('#f-check-new').value = '';
+    ui.pendingStepId = null;
     renderChecklist();
     $('#f-meta').textContent = (t.createdAt > 1e12 ? 'Tạo lúc ' + fmtTime(t.createdAt) : '') +
       (t.completedAt > 1e12 ? ' · Hoàn thành lúc ' + fmtTime(t.completedAt) : '');
-    // Closing compares the form with what it showed now, not with the task: another tab may change the
-    // task meanwhile, and only what was edited here is written over it.
-    editor = { id, original: t, base: editorValues(), drafted: [], draftAt: 0, exit: null };
+    // A close or a draft writes only what the form changed since this editor last wrote (or opened): another
+    // tab may change the task meanwhile, and what was not changed here is never written over that.
+    editor = { id, original: t, saved: editorValues(), drafted: [], wroteAt: 0, exit: null };
     dlg.showModal();
     title.focus();
   }
 
-  // The open editor: its task's id, the task as it was when opened (for undo), what the form showed then,
-  // the fields already saved as a draft and when, and how it was closed: 'save', 'discard' (Hủy), 'delete'
-  // or 'kept' (✕, Esc, the Android back gesture and a click outside keep what was typed, like a notes app).
+  // The open editor: its task's id, the task as it was when opened (for undo and Hủy), the form's values as
+  // this editor last wrote them (at first: as opened), the fields saved as a draft, when it last wrote, and
+  // how it was closed: 'save', 'discard' (Hủy), 'delete' or 'kept' (✕, Esc, the Android back gesture and a
+  // click outside keep what was typed, like a notes app).
   let editor = null;
   const FIELDS = ['title', 'status', 'priority', 'due', 'tags', 'notes', 'checklist'];
 
@@ -669,19 +688,20 @@
   function addChecklistItem(input) {
     const text = input.value.trim();
     if (!text) return;
-    ui.draftChecklist.push({ id: C.uid(), text, done: false });
+    ui.draftChecklist.push({ id: ui.pendingStepId || C.uid(), text, done: false });
+    ui.pendingStepId = null;
     input.value = '';
     renderChecklist();
   }
 
-  /** What the editor says the task should be. A step typed but not yet added with Enter gets a new id each call. */
+  /** What the editor says the task should be, a step typed but not yet added with Enter included. */
   function editorValues() {
     const form = $('#task-form');
     const checklist = ui.draftChecklist
       .map((c) => ({ id: c.id, text: c.text.trim(), done: !!c.done }))
       .filter((c) => c.text);
     const pending = $('#f-check-new').value.trim();
-    if (pending) checklist.push({ id: C.uid(), text: pending, done: false });
+    if (pending) checklist.push({ id: ui.pendingStepId || (ui.pendingStepId = C.uid()), text: pending, done: false });
     const due = $('#f-due').value;
     return {
       title: $('#f-title').value.trim(),
@@ -701,8 +721,11 @@
     }
     return a === b;
   };
-  /** Fields changed in the form since it opened, plus any saved as a draft (even if changed back since). */
-  const editedFields = (ed, v) => FIELDS.filter((f) => ed.drafted.indexOf(f) >= 0 || !sameField(f, v[f], ed.base[f]));
+  /** Fields the form changed since this editor last wrote the task (or since it opened). */
+  const changedFields = (ed, v) => FIELDS.filter((f) => !sameField(f, v[f], ed.saved[f]));
+  /** Of these fields, those that still hold what this editor wrote: another tab's later change is not ours to undo. */
+  const stillOurs = (ed, t, fields) => fields.filter((f) => sameField(f, t[f], ed.saved[f]));
+  const union = (a, b) => a.concat(b.filter((f) => a.indexOf(f) < 0));
   const pickFields = (v, fields) => {
     const out = {};
     fields.forEach((f) => { out[f] = v[f]; });
@@ -739,6 +762,16 @@
     });
   }
 
+  /** Write what the form changed since this editor last wrote; returns those fields. */
+  function writeChanges(ed, v) {
+    const fields = changedFields(ed, v);
+    const saved = fields.length ? writeFields(ed.id, v, fields) : null;
+    if (!saved) return fields;
+    fields.forEach((f) => { ed.saved[f] = v[f]; });
+    ed.wroteAt = saved.updatedAt;
+    return fields;
+  }
+
   function saveEditor() {
     if (!dlg.open || !editor) return;
     const ed = editor;
@@ -750,8 +783,8 @@
       return;
     }
     closeEditor('save');
-    const fields = editedFields(ed, v);
-    if (fields.length && !writeFields(ed.id, v, fields)) offerDeletedBack(ed, v, fields);
+    const fields = union(ed.drafted, writeChanges(ed, v));
+    if (fields.length && !findTask(ed.id)) offerDeletedBack(ed, v, fields);
   }
 
   /** ✕, Esc, the back gesture or a click outside: keep the changes (an emptied title keeps the old one). */
@@ -763,47 +796,45 @@
     keepEdits(ed, v);
   }
   function keepEdits(ed, v) {
-    if (!v.title) v.title = ed.base.title;
-    const fields = editedFields(ed, v);
+    if (!v.title) v.title = ed.saved.title;
+    const fields = union(ed.drafted, writeChanges(ed, v));
     if (!fields.length) return;
-    const saved = writeFields(ed.id, v, fields);
-    if (!saved) {
+    const cur = findTask(ed.id);
+    if (!cur) {
       offerDeletedBack(ed, v, fields);
       return;
     }
+    // Only a draft, and the task was changed elsewhere since: that later change stands, nothing to undo.
+    if (cur.updatedAt !== ed.wroteAt) return;
     toast('Đã lưu thay đổi.', () => {
-      const cur = findTask(ed.id);
-      if (!cur || cur.updatedAt !== saved.updatedAt) {
+      const now = findTask(ed.id);
+      if (!now || now.updatedAt !== ed.wroteAt) {
         toast('Việc này vừa được sửa tiếp nên không hoàn tác được.');
         return;
       }
-      writeFields(ed.id, ed.original, fields, true);
+      writeFields(ed.id, ed.original, stillOurs(ed, now, fields), true);
       focusIfLost(ed.id);
     });
   }
 
-  /** Hủy: close without the changes, taking back a draft saved while the app was in the background. */
+  /** Hủy: close without the changes, taking back what a draft saved while the app was in the background.
+      A drafted field another tab changed since keeps that change: the draft is gone from it already. */
   function discardEditor() {
     if (!dlg.open || !editor) return;
     const ed = editor;
     closeEditor('discard');
-    if (!ed.drafted.length) return;
     const cur = findTask(ed.id);
-    if (cur && cur.updatedAt === ed.draftAt) writeFields(ed.id, ed.original, ed.drafted, true);
-    else if (cur) toast('Việc này vừa được sửa ở tab khác nên phần đã tự lưu được giữ lại.');
+    if (!cur) return;
+    writeFields(ed.id, ed.original, stillOurs(ed, cur, ed.drafted), true);
   }
 
-  /** The app goes to the background, where the phone may close it: save what the open editor holds. */
+  /** The app goes to the background, where the phone may close it: save what the open editor changed. */
   function saveDraft() {
     if (!dlg.open || !editor) return;
     const ed = editor;
     const v = editorValues();
-    if (!v.title) v.title = ed.base.title;
-    const fields = editedFields(ed, v);
-    const saved = fields.length ? writeFields(ed.id, v, fields) : null;
-    if (!saved) return;
-    ed.drafted = fields;
-    ed.draftAt = saved.updatedAt;
+    if (!v.title) v.title = ed.saved.title;
+    ed.drafted = union(ed.drafted, writeChanges(ed, v));
   }
 
   // ---------- drag & drop (desktop) ----------
@@ -1173,11 +1204,13 @@
     const toastEl = $('#toast');
     toastEl.querySelector('.toast-undo').addEventListener('click', runUndo);
     const rearm = () => { if (toastEl.classList.contains('show')) armToastTimer(); };
-    toastEl.addEventListener('mouseenter', () => {
+    // Pointer events, not mouse ones: after a tap the browser makes up mouse events that never say the finger
+    // left, while a touch pointer leaves when the finger is lifted.
+    toastEl.addEventListener('pointerenter', () => {
       pointerOnToast = true;
       clearTimeout(toastTimer);
     });
-    toastEl.addEventListener('mouseleave', () => {
+    toastEl.addEventListener('pointerleave', () => {
       pointerOnToast = false;
       rearm();
     });

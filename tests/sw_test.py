@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,8 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROME = os.environ.get("CHROME") or "google-chrome"
 # net: normal | down (hang up) | error (503) | gone (404) | slow (every answer takes SLOW_SECONDS)
-STATE = {"net": "normal", "deploy": 1, "slow_core": 0}
+# page_deploy: when set, index.html still comes from that deploy (a cache on the way not yet updated)
+STATE = {"net": "normal", "deploy": 1, "slow_core": 0, "page_deploy": 0}
 SLOW_SECONDS = 12
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
@@ -80,8 +82,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
+        deploy = STATE["page_deploy"] if path.endswith("/index.html") and STATE["page_deploy"] else STATE["deploy"]
         with open(full, "rb") as f:
-            body = with_deploy_marks(path, f.read(), STATE["deploy"])
+            body = with_deploy_marks(path, f.read(), deploy)
         self.send_response(200)
         self.send_header("Content-Type", mimetypes.guess_type(full)[0] or "application/octet-stream")
         self.send_header("Cache-Control", "max-age=600")  # what GitHub Pages sends
@@ -105,8 +108,9 @@ class Chrome:
             os.dup2(from_chrome_w, 4)
 
         self.proc = subprocess.Popen(
+            # --disable-extensions: see tests/run.sh (a new profile's own extensions stop service workers)
             [CHROME, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-             "--user-data-dir=" + profile, "--remote-debugging-pipe", "about:blank"],
+             "--disable-extensions", "--user-data-dir=" + profile, "--remote-debugging-pipe", "about:blank"],
             preexec_fn=fds, pass_fds=(3, 4), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(to_chrome_r)
         os.close(from_chrome_w)
@@ -117,7 +121,8 @@ class Chrome:
     def _read(self, timeout):
         deadline = time.time() + timeout
         while b"\0" not in self.buf:
-            if time.time() > deadline:
+            left = deadline - time.time()
+            if left <= 0 or not select.select([self.r], [], [], left)[0]:  # a plain read would wait for ever
                 raise TimeoutError("no answer from Chrome")
             chunk = os.read(self.r, 65536)
             if not chunk:
@@ -258,6 +263,28 @@ def main():
             v = js(versions)
             check("offline after the update: the new version, whole", t is not None and v == "2,2,2,2,2",
                   "took %s s, versions %s" % (t, v))
+
+            # Deploy 3, but a cache on the way still hands out deploy 2's page: a worker installed with it
+            # would keep a page asking for files it does not have.
+            STATE["net"] = "normal"
+            STATE["deploy"] = 3
+            STATE["page_deploy"] = 2
+            caches_now = settled()
+            STATE["net"] = "down"
+            t = visit("/?ns=sw-test")
+            v = js(versions)
+            kept = "qlcv-" + (STAMP or b"").decode() + "-2"
+            check("a new worker given the previous deploy's page does not take over: offline still works",
+                  t is not None and v == "2,2,2,2,2" and caches_now == kept,
+                  "took %s s, versions %s, caches %s (expected only %s)" % (t, v, caches_now, kept))
+            STATE["net"] = "normal"
+            STATE["page_deploy"] = 0
+            caches_now = settled()
+            STATE["net"] = "down"
+            t = visit("/?ns=sw-test")
+            v = js(versions)
+            check("once the page is the new one too, the new version installs, whole",
+                  t is not None and v == "3,3,3,3,3", "took %s s, versions %s, caches %s" % (t, v, caches_now))
         finally:
             STATE["net"] = "normal"
             chrome.close()

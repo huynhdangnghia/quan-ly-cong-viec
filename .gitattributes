@@ -1,0 +1,3 @@
+# Unix line endings everywhere (tools/stamp.py hashes the files; it also accepts Windows ones).
+* text=auto eol=lf
+*.png binary

@@ -4,7 +4,7 @@
    - Its files carry the deploy's stamp (?v=…, written by tools/stamp.py) and come from the cache, which
      only an install fills, all at once. A cached page finds its own files there; a newer page asks for
      files of a newer stamp, which the network gives. */
-const VERSION = '055e66664f3a';
+const VERSION = '122f20851443';
 const CACHE = 'qlcv-' + VERSION;
 const FILES = ['./index.html', './manifest.webmanifest', './assets/icon.svg', './assets/icon-192.png'];
 const VERSIONED = ['./assets/style.css', './assets/theme.js', './assets/core.js', './assets/app.js'];
@@ -14,10 +14,18 @@ const HOME = new URL('./', self.location).href;
 const SLOW_MS = 4000;
 
 self.addEventListener('install', (event) => {
-  // cache: 'reload' skips the HTTP cache, which may still hold the previous deploy for 10 minutes.
+  // cache: 'reload' skips the HTTP cache, which may still hold the previous deploy for 10 minutes. A cache
+  // on the way may still hand out the previous page, though: kept, it would ask for files this version does
+  // not have. Such an install fails; the worker in charge stays, and a later visit tries again.
   event.waitUntil(
     caches.open(CACHE)
-      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
+      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })))
+        .then(() => cache.match('./index.html'))
+        .then((res) => res.text())
+        .then((html) => {
+          if (html.indexOf('?v=' + VERSION + '"') < 0) throw new Error('the page is not from version ' + VERSION);
+        }))
+      .catch((err) => caches.delete(CACHE).then(() => { throw err; }))
       .then(() => self.skipWaiting())
   );
 });
@@ -54,7 +62,12 @@ async function fromCache(req) {
 
 async function page(req) {
   // Revalidated: a copy of the last deploy's page in the HTTP cache would ask for files of its own stamp.
-  const network = fetch(new Request(req, { cache: 'no-cache' }));
+  let network;
+  try {
+    network = fetch(new Request(req, { cache: 'no-cache' }));
+  } catch (err) { // a browser that will not copy a page's request: ask as the page did
+    network = fetch(req);
+  }
   network.catch(() => undefined); // failing after the cache has answered is not an error
   const cached = await fromCache(PAGE);
   if (!cached) return network;

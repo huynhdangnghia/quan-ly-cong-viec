@@ -890,6 +890,8 @@ textarea { min-height: 84px; resize: vertical; }
    the page colour, so a ticked box would look empty. */
 @media (forced-colors: active) {
   .card-check { forced-color-adjust: none; }
+  /* Focus shown by a shadow or a border colour is gone here (both are overridden): draw an outline. */
+  .card:focus-visible, .seg input:focus-visible + span { outline: 2px solid Highlight; outline-offset: 2px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

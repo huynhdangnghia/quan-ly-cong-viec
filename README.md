@@ -46,6 +46,7 @@ Toàn bộ dữ liệu lưu trong `localStorage` của trình duyệt đang dùn
 - Mở cùng lúc nhiều tab thì các tab tự cập nhật theo nhau. Đóng một thẻ đang sửa chỉ ghi những ô đã sửa trong tab đó, không đè lên thay đổi của tab khác.
 - Muốn nhiều bảng riêng trên cùng trình duyệt (việc nhà, việc công ty…): thêm `?ns=ten-bang` vào cuối đường link, ví dụ `…/quan-ly-cong-viec/?ns=việc-nhà` (không phân biệt hoa thường, dấu cách thành `-`). App đã cài lên điện thoại luôn mở bảng chính.
 - Mọi trang trên `huynhdangnghia.github.io` dùng chung một vùng nhớ của trình duyệt: xóa dữ liệu của trang đó là mất luôn công việc, và đừng đặt script lạ lên các trang khác cùng tên miền.
+- Dữ liệu gắn với tên miền của trang. Nếu sau này chuyển app sang tên miền riêng, bản ở tên miền mới sẽ trống, và GitHub chuyển hướng địa chỉ cũ sang địa chỉ mới nên không mở lại được bản cũ để lấy dữ liệu. Vì vậy **Xuất dữ liệu** trên mọi máy đang dùng *trước* khi đổi, rồi **Nhập dữ liệu** ở địa chỉ mới.
 
 ## Chạy trên máy
 
@@ -60,7 +61,7 @@ python3 -m http.server 8000    # rồi mở http://localhost:8000
 Test chạy trong Chrome headless, không cần Node:
 
 ```bash
-tests/run.sh           # cả 3 bộ: logic (core), giao diện thật (e2e), chạy offline (sw)
+tests/run.sh           # cả 3 bộ: logic (core), giao diện thật (e2e), chạy offline (sw); trước đó luôn kiểm tra dấu phiên bản
 tests/run.sh core      # chỉ test logic (tương tự: e2e, sw)
 BASE_URL=https://huynhdangnghia.github.io/quan-ly-cong-viec tests/run.sh    # chạy core + e2e trên bản đã deploy
 ```
@@ -75,7 +76,15 @@ Sau khi sửa `index.html`, `manifest.webmanifest` hay bất kỳ file nào tron
 python3 tools/stamp.py
 ```
 
-Lệnh này đóng dấu phiên bản (`?v=…`, tính từ nội dung các file) vào các file mà trang tải và vào `sw.js`. Nhờ vậy service worker giữ trọn bộ file của từng bản deploy, và một trang không bao giờ chạy lẫn file của hai bản. `tests/run.sh` báo lỗi nếu quên đóng dấu.
+Lệnh này đóng dấu phiên bản (`?v=…`, tính từ nội dung các file) vào các file mà trang tải và vào `sw.js`. Nhờ vậy service worker giữ trọn bộ file của từng bản deploy, và một trang không bao giờ chạy lẫn file của hai bản. App đã cài chỉ nhận bản mới khi dấu đổi, nên một thay đổi commit mà quên đóng dấu sẽ không bao giờ tới được các máy đó.
+
+Để git tự từ chối commit khi quên đóng dấu, bật hook đi kèm (một lần cho mỗi bản clone):
+
+```bash
+git config core.hooksPath .githooks
+```
+
+`tests/run.sh` cũng báo lỗi nếu quên. Dấu được tính trên nội dung với kiểu xuống dòng Unix (`.gitattributes` giữ kiểu này), nên clone trên Windows cũng ra đúng dấu. Thêm file script mới vào trang thì phải thêm nó vào `VERSIONED` trong `sw.js`; `tools/stamp.py` báo rõ nếu thiếu.
 
 ## Cấu trúc
 
@@ -88,5 +97,6 @@ assets/theme.js     áp giao diện sáng/tối trước khi trang hiện ra
 sw.js               chạy offline: trang lấy từ mạng trước (mất mạng, lỗi hay chậm quá 4 giây thì dùng bản đã lưu);
                     file của trang lấy từ bản đã lưu theo dấu phiên bản, nên không bao giờ lẫn hai bản deploy
 tools/stamp.py      đóng dấu phiên bản cho file của trang (xem Sửa code)
-tests/              test chạy trong trình duyệt, tests/sw_test.py và tests/run.sh
+.githooks/          hook pre-commit: từ chối commit khi quên đóng dấu
+tests/              test chạy trong trình duyệt, tests/sw_test.py, tests/stamp_test.py và tests/run.sh
 ```
