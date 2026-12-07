@@ -25,7 +25,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROME = os.environ.get("CHROME") or "google-chrome"
 # net: normal | down (hang up) | error (503) | gone (404) | slow (every answer takes SLOW_SECONDS)
 # page_deploy: when set, index.html still comes from that deploy (a cache on the way not yet updated)
-STATE = {"net": "normal", "deploy": 1, "slow_core": 0, "page_deploy": 0}
+# sw_note: text added to sw.js only (a new worker with the same stamp); sw_only: every other file answers 503
+STATE = {"net": "normal", "deploy": 1, "slow_core": 0, "page_deploy": 0, "sw_note": "", "sw_only": False}
 SLOW_SECONDS = 12
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
@@ -77,6 +78,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             time.sleep(STATE["slow_core"])
         if path.endswith("/"):
             path += "index.html"
+        if STATE["sw_only"] and not path.endswith("/sw.js"):
+            self.send_response(503)
+            self.end_headers()
+            return
         full = os.path.realpath(os.path.join(ROOT, path.lstrip("/")))
         if not full.startswith(ROOT + os.sep) or not os.path.isfile(full):
             self.send_response(404)
@@ -85,6 +90,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         deploy = STATE["page_deploy"] if path.endswith("/index.html") and STATE["page_deploy"] else STATE["deploy"]
         with open(full, "rb") as f:
             body = with_deploy_marks(path, f.read(), deploy)
+        if path.endswith("/sw.js") and STATE["sw_note"]:
+            body += b"\n// " + STATE["sw_note"].encode() + b"\n"
         self.send_response(200)
         self.send_header("Content-Type", mimetypes.guess_type(full)[0] or "application/octet-stream")
         self.send_header("Cache-Control", "max-age=600")  # what GitHub Pages sends
@@ -285,6 +292,22 @@ def main():
             v = js(versions)
             check("once the page is the new one too, the new version installs, whole",
                   t is not None and v == "3,3,3,3,3", "took %s s, versions %s, caches %s" % (t, v, caches_now))
+
+            # A worker changed without a new stamp (so with the same cache name) whose install fails on a bad
+            # link: the cache the worker in charge serves from must survive it.
+            STATE["net"] = "normal"
+            STATE["sw_note"] = "same stamp, new worker"
+            STATE["sw_only"] = True
+            caches_now = settled()
+            STATE["sw_only"] = False
+            STATE["net"] = "down"
+            t = visit("/?ns=sw-test")
+            v = js(versions)
+            kept = "qlcv-" + (STAMP or b"").decode() + "-3"
+            check("a worker with the same stamp that fails to install leaves the app working offline",
+                  t is not None and v == "3,3,3,3,3" and caches_now == kept,
+                  "took %s s, versions %s, caches %s (expected %s)" % (t, v, caches_now, kept))
+            STATE["sw_note"] = ""
         finally:
             STATE["net"] = "normal"
             chrome.close()

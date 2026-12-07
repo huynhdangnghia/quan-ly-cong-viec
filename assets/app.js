@@ -82,14 +82,18 @@
       // Never silently throw away what was there: park it under another key first.
       try { localStorage.setItem(KEY + ':corrupt-' + Date.now(), raw); } catch (e) { /* storage full */ }
       save();
-      return 'Dữ liệu đã lưu bị hỏng nên đã được cất riêng một bản. Bắt đầu với bảng trống.';
+      return 'Dữ liệu đã lưu bị hỏng nên đã được cất riêng một bản.' +
+        (state.tasks.length ? ' Các việc lưu từ phiên bản đầu tiên đã được lấy lại.' : ' Bắt đầu với bảng trống.');
     }
     return null;
   }
 
   // A board the first version kept under its old name is brought into this one once, even if this one
   // already has tasks; never twice, so a task deleted since stays deleted. The old copy stays where it is.
+  // That version ran on 2026-12-07 only, so only tasks made that day can be its own: the key it used for a
+  // name may be another board's today (it dropped accented letters, so ?ns=nhà was where ?ns=nh is now).
   const MOVED_KEY = KEY + ':moved-in';
+  const FIRST_VERSION_UNTIL = Date.UTC(2026, 11, 7, 17); // 2026-12-08 00:00 in Vietnam
   function movedIn() {
     try {
       const list = JSON.parse(localStorage.getItem(MOVED_KEY) || '[]');
@@ -101,9 +105,14 @@
   function mergeLegacy(raw, fresh) {
     const old = C.loadState(raw, Date.now());
     if (old.error) return; // unreadable: leave it alone
-    state.tasks = C.mergeTasks(state.tasks, old.state.tasks).tasks;
-    if (fresh) state.prefs = old.state.prefs; // nothing here yet: the old board as it was
-    if (!save()) return; // not stored: the next visit merges it again
+    const tasks = old.state.tasks.filter((t) => t.createdAt < FIRST_VERSION_UNTIL);
+    // Already holding one of them: the previous version copied the board in without noting it.
+    const here = new Set(state.tasks.map((t) => t.id));
+    if (tasks.length && !tasks.some((t) => here.has(t.id))) {
+      state.tasks = C.mergeTasks(state.tasks, tasks).tasks;
+      if (fresh) state.prefs = old.state.prefs; // nothing here yet: the old board as it was
+      if (!save()) return; // not stored: the next visit merges it again
+    }
     try { localStorage.setItem(MOVED_KEY, JSON.stringify(movedIn().concat(LEGACY_KEY))); } catch (e) { /* storage full */ }
   }
 
@@ -659,15 +668,16 @@
       (t.completedAt > 1e12 ? ' · Hoàn thành lúc ' + fmtTime(t.completedAt) : '');
     // A close or a draft writes only what the form changed since this editor last wrote (or opened): another
     // tab may change the task meanwhile, and what was not changed here is never written over that.
-    editor = { id, original: t, saved: editorValues(), drafted: [], wroteAt: 0, exit: null };
+    editor = { id, original: t, saved: editorValues(), prior: {}, drafted: [], wroteAt: 0, exit: null };
     dlg.showModal();
     title.focus();
   }
 
-  // The open editor: its task's id, the task as it was when opened (for undo and Hủy), the form's values as
-  // this editor last wrote them (at first: as opened), the fields saved as a draft, when it last wrote, and
-  // how it was closed: 'save', 'discard' (Hủy), 'delete' or 'kept' (✕, Esc, the Android back gesture and a
-  // click outside keep what was typed, like a notes app).
+  // The open editor: its task's id, the task as it was when opened (to offer it back if deleted elsewhere),
+  // the form's values as this editor last wrote them (at first: as opened), what each field held just before
+  // this editor first wrote it (with the card's place for the status: what undo and Hủy put back), the fields
+  // saved as a draft, when it last wrote, and how it was closed: 'save', 'discard' (Hủy), 'delete' or 'kept'
+  // (✕, Esc, the Android back gesture and a click outside keep what was typed, like a notes app).
   let editor = null;
   const FIELDS = ['title', 'status', 'priority', 'due', 'tags', 'notes', 'checklist'];
 
@@ -723,7 +733,7 @@
   };
   /** Fields the form changed since this editor last wrote the task (or since it opened). */
   const changedFields = (ed, v) => FIELDS.filter((f) => !sameField(f, v[f], ed.saved[f]));
-  /** Of these fields, those that still hold what this editor wrote: another tab's later change is not ours to undo. */
+  /** Of the fields this editor wrote, those that still hold it: another tab's later change is not ours to undo. */
   const stillOurs = (ed, t, fields) => fields.filter((f) => sameField(f, t[f], ed.saved[f]));
   const union = (a, b) => a.concat(b.filter((f) => a.indexOf(f) < 0));
   const pickFields = (v, fields) => {
@@ -733,7 +743,8 @@
   };
 
   /** Write these fields of `values` into the task as one change; returns the stored task, or null if it is gone.
-      With `restore` (undo), a status comes back with its old place in the column. */
+      With `restore` (undo, Hủy, a card set back to its column), a status that changes comes with its place and
+      completion time from `values`: the card goes back to where it was. */
   function writeFields(id, values, fields, restore) {
     const cur = findTask(id);
     if (!cur || !fields.length) return cur || null;
@@ -752,7 +763,9 @@
   }
 
   /** The task was deleted (in another tab) while it was being edited: offer it back, with the edits. */
-  function offerDeletedBack(ed, v, fields) {
+  function offerDeletedBack(ed, v) {
+    const fields = union(ed.drafted, changedFields(ed, v));
+    if (!fields.length) return;
     const now = clock();
     let back = Object.assign({}, ed.original, pickFields(v, fields.filter((f) => f !== 'status')), { updatedAt: now });
     if (fields.indexOf('status') >= 0) back = C.withStatus(back, v.status, now);
@@ -762,11 +775,19 @@
     });
   }
 
-  /** Write what the form changed since this editor last wrote; returns those fields. */
+  /** Write what the form changed since this editor last wrote; returns the fields written (none if the task is gone). */
   function writeChanges(ed, v) {
     const fields = changedFields(ed, v);
-    const saved = fields.length ? writeFields(ed.id, v, fields) : null;
-    if (!saved) return fields;
+    const cur = findTask(ed.id);
+    if (!fields.length || !cur) return [];
+    fields.forEach((f) => { if (!(f in ed.prior)) ed.prior[f] = cur[f]; });
+    if (fields.indexOf('status') >= 0 && !('order' in ed.prior)) {
+      Object.assign(ed.prior, { order: cur.order, completedAt: cur.completedAt });
+    }
+    // Set back to the column it was in before this editor moved it: back to its place there, not to the top.
+    const back = fields.indexOf('status') >= 0 && v.status === ed.prior.status;
+    const values = back ? Object.assign({}, v, { order: ed.prior.order, completedAt: ed.prior.completedAt }) : v;
+    const saved = writeFields(ed.id, values, fields, back);
     fields.forEach((f) => { ed.saved[f] = v[f]; });
     ed.wroteAt = saved.updatedAt;
     return fields;
@@ -783,8 +804,8 @@
       return;
     }
     closeEditor('save');
-    const fields = union(ed.drafted, writeChanges(ed, v));
-    if (fields.length && !findTask(ed.id)) offerDeletedBack(ed, v, fields);
+    if (!findTask(ed.id)) offerDeletedBack(ed, v);
+    else writeChanges(ed, v);
   }
 
   /** ✕, Esc, the back gesture or a click outside: keep the changes (an emptied title keeps the old one). */
@@ -797,22 +818,21 @@
   }
   function keepEdits(ed, v) {
     if (!v.title) v.title = ed.saved.title;
-    const fields = union(ed.drafted, writeChanges(ed, v));
-    if (!fields.length) return;
-    const cur = findTask(ed.id);
-    if (!cur) {
-      offerDeletedBack(ed, v, fields);
+    if (!findTask(ed.id)) {
+      offerDeletedBack(ed, v);
       return;
     }
+    const fields = union(ed.drafted, writeChanges(ed, v));
+    if (!fields.length) return;
     // Only a draft, and the task was changed elsewhere since: that later change stands, nothing to undo.
-    if (cur.updatedAt !== ed.wroteAt) return;
+    if (findTask(ed.id).updatedAt !== ed.wroteAt) return;
     toast('Đã lưu thay đổi.', () => {
       const now = findTask(ed.id);
       if (!now || now.updatedAt !== ed.wroteAt) {
         toast('Việc này vừa được sửa tiếp nên không hoàn tác được.');
         return;
       }
-      writeFields(ed.id, ed.original, stillOurs(ed, now, fields), true);
+      writeFields(ed.id, ed.prior, stillOurs(ed, now, fields), true);
       focusIfLost(ed.id);
     });
   }
@@ -825,7 +845,7 @@
     closeEditor('discard');
     const cur = findTask(ed.id);
     if (!cur) return;
-    writeFields(ed.id, ed.original, stillOurs(ed, cur, ed.drafted), true);
+    writeFields(ed.id, ed.prior, stillOurs(ed, cur, ed.drafted), true);
   }
 
   /** The app goes to the background, where the phone may close it: save what the open editor changed. */

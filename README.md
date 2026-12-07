@@ -70,15 +70,15 @@ Test end-to-end dùng bảng riêng `?ns=e2e`, không đụng tới dữ liệu 
 
 ## Sửa code
 
-Sau khi sửa `index.html`, `manifest.webmanifest` hay bất kỳ file nào trong `assets/`, chạy trước khi commit:
+Sau khi sửa `index.html`, `sw.js`, `manifest.webmanifest` hay bất kỳ file nào trong `assets/`, chạy trước khi commit:
 
 ```bash
 python3 tools/stamp.py
 ```
 
-Lệnh này đóng dấu phiên bản (`?v=…`, tính từ nội dung các file) vào các file mà trang tải và vào `sw.js`. Nhờ vậy service worker giữ trọn bộ file của từng bản deploy, và một trang không bao giờ chạy lẫn file của hai bản. App đã cài chỉ nhận bản mới khi dấu đổi, nên một thay đổi commit mà quên đóng dấu sẽ không bao giờ tới được các máy đó.
+Lệnh này đóng dấu phiên bản (`?v=…`, tính từ nội dung các file, kể cả `sw.js`) vào các file mà trang tải và vào `sw.js`. Nhờ vậy service worker giữ trọn bộ file của từng bản deploy, và một trang không bao giờ chạy lẫn file của hai bản. App đã cài chỉ nhận bản mới khi dấu đổi, nên một thay đổi commit mà quên đóng dấu sẽ không bao giờ tới được các máy đó.
 
-Để git tự từ chối commit khi quên đóng dấu, bật hook đi kèm (một lần cho mỗi bản clone):
+Để git tự từ chối commit khi quên đóng dấu, bật hook đi kèm (một lần cho mỗi bản clone; hook kiểm tra đúng những gì sắp được commit):
 
 ```bash
 git config core.hooksPath .githooks

@@ -41,12 +41,15 @@ def compute():
         if name == "index.html":  # its own stamps are not part of what it is
             data = STAMP.sub("", data.decode("utf-8")).encode("utf-8")
         digest.update(name.encode("utf-8") + b"\0" + data + b"\0")
+    # The worker too, less its own VERSION: a changed worker gets a new cache instead of sharing the old one's.
+    worker = VERSION.sub("const VERSION = ''", sw, count=1).encode("utf-8")
+    digest.update(b"sw.js\0" + worker + b"\0")
     return digest.hexdigest()[:12], versioned, sw
 
 
 def page_refs(html):
     """(path, stamp) of every style and script index.html loads."""
-    return re.findall(r'(?:src|href)="(assets/[^"?]+\.(?:css|js))(?:\?v=([0-9a-z]*))?"', html)
+    return re.findall(r'(?:src|href)="(?:\./)?(assets/[^"?]+\.(?:css|js))(?:\?v=([0-9a-z]*))?"', html)
 
 
 def write(path, text):
@@ -79,7 +82,7 @@ def main():
         return 1 if stale else 0
 
     for path in versioned:
-        html = re.sub(r'((?:src|href)="' + re.escape(path) + r')(?:\?v=[0-9a-z]*)?"',
+        html = re.sub(r'((?:src|href)="(?:\./)?' + re.escape(path) + r')(?:\?v=[0-9a-z]*)?"',
                       lambda m: m.group(1) + '?v=' + version + '"', html)
     write(INDEX, html)
     write(SW, VERSION.sub("const VERSION = '%s'" % version, sw, count=1))

@@ -688,6 +688,63 @@ test('undoing kept changes leaves alone a drafted field another tab changed sinc
   assert.equal(task('a').title, 'A tab 2', 'the other tab\'s title stays');
 });
 
+test('Hoàn tác puts back what the task held just before this editor wrote, not what it held when opened', async function () {
+  seed([T({ id: 'a', title: 'A', notes: 'gốc' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  fromOtherTab(function (tasks) { Object.assign(tasks[0], { title: 'A tab 2', notes: 'tab 2', updatedAt: 9e12 }); });
+  await waitFor(function () { return $('.card[data-id="a"] .card-title').textContent === 'A tab 2'; }, 'the other tab\'s change on screen');
+  typeInto($('#f-notes'), 'tab 1');
+  $('#task-dialog [data-close]').click();
+  assert.equal(task('a').notes, 'tab 1');
+  $('#toast .toast-undo').click();
+  assert.equal(task('a').notes, 'tab 2', 'the other tab\'s notes, which this editor wrote over');
+  assert.equal(task('a').title, 'A tab 2');
+});
+
+test('Hủy puts back what the task held just before the draft, not what it held when opened', async function () {
+  seed([T({ id: 'a', title: 'A', notes: 'gốc' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  fromOtherTab(function (tasks) { Object.assign(tasks[0], { title: 'A tab 2', notes: 'tab 2', updatedAt: 9e12 }); });
+  await waitFor(function () { return $('.card[data-id="a"] .card-title').textContent === 'A tab 2'; }, 'the other tab\'s change on screen');
+  typeInto($('#f-notes'), 'tab 1');
+  hide(true);
+  hide(false);
+  assert.equal(task('a').notes, 'tab 1', 'the draft');
+  $('#f-cancel').click();
+  assert.equal(task('a').notes, 'tab 2');
+});
+
+test('a card a draft moved, set back to its column in the editor, keeps its old place', async function () {
+  seed([T({ id: 'a', title: 'A', order: 1 }), T({ id: 'b', title: 'B', order: 2 }), T({ id: 'c', title: 'C', order: 3 })]);
+  await open();
+  $('.card[data-id="b"]').click();
+  $('#task-form input[name="status"][value="doing"]').click();
+  hide(true); // the draft moves it
+  hide(false);
+  $('#task-form input[name="status"][value="todo"]').click();
+  $('#task-dialog [data-close]').click();
+  assert.deepEqual(titles(cardsIn('todo')), ['A', 'B', 'C']);
+  $('#toast .toast-undo').click();
+  assert.deepEqual(titles(cardsIn('todo')), ['A', 'B', 'C'], 'and Hoàn tác leaves it there');
+});
+
+test('Hủy after drafts that moved a card out and back puts it in its old place', async function () {
+  seed([T({ id: 'a', title: 'A', order: 1 }), T({ id: 'b', title: 'B', order: 2 }), T({ id: 'c', title: 'C', order: 3 })]);
+  await open();
+  $('.card[data-id="b"]').click();
+  $('#task-form input[name="status"][value="doing"]').click();
+  hide(true);
+  hide(false);
+  $('#task-form input[name="status"][value="todo"]').click();
+  hide(true);
+  hide(false);
+  $('#f-cancel').click();
+  assert.deepEqual(titles(cardsIn('todo')), ['A', 'B', 'C']);
+  assert.equal(task('b').order, 2);
+});
+
 test('a task deleted in another tab while moved in the editor comes back in its new column', async function () {
   seed([T({ id: 'a', title: 'A' }), T({ id: 'b', title: 'B' })]);
   await open();
@@ -1056,9 +1113,13 @@ test('on a touch screen, the message that answers Hoàn tác still hides by itse
   await waitFor(function () { return !toastShown(); }, 'the message to hide by itself', 6000);
 });
 
+// The first version ran on 2026-12-07 only (11:52 to 13:49 in Vietnam): what it saved carries that day.
+var FIRST_DAY = Date.UTC(2026, 11, 7, 5);
+function firstVersion(t) { return Object.assign({ createdAt: FIRST_DAY, updatedAt: FIRST_DAY }, t); }
+
 test('a board saved by the first version under its old name opens with its tasks', async function () {
   reset();
-  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [{ id: 'o', title: 'Từ bản đầu' }] }));
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [firstVersion({ id: 'o', title: 'Từ bản đầu' })] }));
   await open('e2e-Cu');
   assert.deepEqual(titles(cardsIn('todo')), ['Từ bản đầu']);
   assert.ok(localStorage.getItem('qlcv:v1:e2e-cu'), 'now kept under the new name');
@@ -1067,7 +1128,7 @@ test('a board saved by the first version under its old name opens with its tasks
 
 test('a first-version board brings its settings when its new name holds nothing yet', async function () {
   reset();
-  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [{ id: 'o', title: 'Từ bản đầu' }], prefs: { view: 'list' } }));
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [firstVersion({ id: 'o', title: 'Từ bản đầu' })], prefs: { view: 'list' } }));
   await open('e2e-Cu');
   assert.ok(!$('#list').hidden, 'its list view');
 });
@@ -1075,7 +1136,7 @@ test('a first-version board brings its settings when its new name holds nothing 
 test('a first-version board is merged in once, even when its new name already holds a board', async function () {
   reset();
   localStorage.setItem('qlcv:v1:e2e-cu', JSON.stringify({ tasks: [{ id: 'n', title: 'Mới', order: 1 }] }));
-  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [{ id: 'o', title: 'Từ bản đầu', order: 2 }], prefs: { view: 'list' } }));
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [firstVersion({ id: 'o', title: 'Từ bản đầu', order: 2 })], prefs: { view: 'list' } }));
   await open('e2e-Cu');
   assert.ok(!$('#board').hidden, 'the board under the new name keeps its own settings');
   assert.deepEqual(titles(cardsIn('todo')), ['Mới', 'Từ bản đầu']);
@@ -1086,6 +1147,39 @@ test('a first-version board is merged in once, even when its new name already ho
   await open('e2e-Cu');
   assert.deepEqual(titles(cardsIn('todo')), ['Mới'], 'deleted after the merge, it does not come back');
   assert.ok(localStorage.getItem('qlcv:v1:e2e-Cu'), 'the old copy is left alone');
+});
+
+test('a first-version board an earlier version already copied in is not merged again', async function () {
+  reset();
+  // The previous version copied the old board in, leaving no note of it; "Hai" was deleted since.
+  localStorage.setItem('qlcv:v1:e2e-cu', JSON.stringify({ tasks: [firstVersion({ id: 'o1', title: 'Một', order: 1 })] }));
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [firstVersion({ id: 'o1', title: 'Một', order: 1 }),
+    firstVersion({ id: 'o2', title: 'Hai', order: 2 })] }));
+  await open('e2e-Cu');
+  assert.deepEqual(titles(cardsIn('todo')), ['Một'], 'Hai stays deleted');
+});
+
+test('a newer board where the first version kept another name is not merged into that name', async function () {
+  reset();
+  // The first version dropped accented letters: ?ns=e2e-nhà was qlcv:v1:e2e-nh, today the key of ?ns=e2e-nh.
+  // Made after the first version was gone (its last day was 2026-12-07).
+  var later = FIRST_DAY + 2 * 864e5;
+  localStorage.setItem('qlcv:v1:e2e-nh', JSON.stringify({ tasks: [{ id: 'x', title: 'Của bảng e2e-nh', order: 1,
+    createdAt: later, updatedAt: later }] }));
+  await open('e2e-nhà');
+  assert.deepEqual(titles(cardsIn('todo')), [], 'nothing from board e2e-nh');
+  await open('e2e-nh');
+  assert.deepEqual(titles(cardsIn('todo')), ['Của bảng e2e-nh'], 'which keeps its tasks');
+});
+
+test('a corrupt board that gets its first-version tasks back does not say it starts empty', async function () {
+  reset();
+  localStorage.setItem('qlcv:v1:e2e-cu', '{"tasks": [oops');
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [firstVersion({ id: 'o', title: 'Từ bản đầu' })] }));
+  await open('e2e-Cu');
+  assert.deepEqual(titles(cardsIn('todo')), ['Từ bản đầu']);
+  var msg = $('#toast').textContent;
+  assert.ok(toastShown() && /hỏng/.test(msg) && !/trống/.test(msg), msg);
 });
 
 test('the theme toggle switches between light and dark and remembers it', async function () {

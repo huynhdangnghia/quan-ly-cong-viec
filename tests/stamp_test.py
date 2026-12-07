@@ -100,6 +100,65 @@ def main():
               code == 1 and "VERSIONED" in out and "assets/extra.js" in out and "tools/stamp.py" not in out,
               "exit %s: %s" % (code, out))
 
+        site = os.path.join(tmp, "worker")
+        os.makedirs(site)
+        copy_site(site)
+        with open(os.path.join(site, "sw.js"), "a", encoding="utf-8") as f:
+            f.write("\n// a change to the worker alone\n")
+        code, out = stamp(site, "--check")
+        check("a change to sw.js alone needs a new stamp (a new worker must not share the old one's cache)",
+              code == 1, "exit %s: %s" % (code, out))
+
+        site = os.path.join(tmp, "dotslash")
+        os.makedirs(site)
+        copy_site(site)
+        with open(os.path.join(site, "assets", "extra.js"), "w", encoding="utf-8") as f:
+            f.write("window.extra = 1;\n")
+        index = os.path.join(site, "index.html")
+        with open(index, encoding="utf-8") as f:
+            html = f.read()
+        with open(index, "w", encoding="utf-8", newline="\n") as f:
+            f.write(html.replace("</body>", '  <script src="./assets/extra.js"></script>\n</body>', 1))
+        code, out = stamp(site)
+        check("a page script written ./assets/… that the worker does not keep is refused too",
+              code == 1 and "assets/extra.js" in out, "exit %s: %s" % (code, out))
+        sw = os.path.join(site, "sw.js")
+        with open(sw, encoding="utf-8") as f:
+            text = f.read()
+        with open(sw, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.replace("const VERSIONED = [", "const VERSIONED = ['./assets/extra.js', ", 1))
+        code, out = stamp(site)
+        code2, out2 = stamp(site, "--check")
+        with open(index, encoding="utf-8") as f:
+            stamped = './assets/extra.js?v=%s"' % version(site) in f.read()
+        check("and once the worker keeps it, it is stamped like the others",
+              code == 0 and code2 == 0 and stamped, out + out2)
+
+        if shutil.which("git"):
+            site = os.path.join(tmp, "hook")
+            os.makedirs(site)
+            copy_site(site)
+            shutil.copytree(os.path.join(ROOT, ".githooks"), os.path.join(site, ".githooks"))
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.githooks"] + list(args),
+                                      cwd=site, capture_output=True, text=True)
+            git("init", "-q")
+            git("add", "-A")
+            base = git("commit", "-q", "-m", "base")
+            with open(os.path.join(site, "assets", "app.js"), "a", encoding="utf-8") as f:
+                f.write("\n// a change\n")
+            stamp(site)
+            git("add", "assets/app.js")  # the new stamp in index.html and sw.js is left out
+            part = git("commit", "-q", "-m", "app.js only")
+            git("add", "-A")
+            whole = git("commit", "-q", "-m", "with its stamp")
+            check("the hook checks what is being committed, not the working folder",
+                  base.returncode == 0 and part.returncode != 0 and whole.returncode == 0,
+                  "base %s, app.js alone %s, with the stamp %s: %s" % (base.returncode, part.returncode,
+                                                                      whole.returncode, part.stdout + part.stderr))
+
     passed = sum(results)
     print("RESULT: %s %d/%d" % ("PASS" if passed == len(results) else "FAIL", passed, len(results)))
     return 0 if passed == len(results) else 1

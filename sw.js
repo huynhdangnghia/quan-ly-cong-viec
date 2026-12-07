@@ -4,7 +4,7 @@
    - Its files carry the deploy's stamp (?v=…, written by tools/stamp.py) and come from the cache, which
      only an install fills, all at once. A cached page finds its own files there; a newer page asks for
      files of a newer stamp, which the network gives. */
-const VERSION = '122f20851443';
+const VERSION = '7e84b91fc124';
 const CACHE = 'qlcv-' + VERSION;
 const FILES = ['./index.html', './manifest.webmanifest', './assets/icon.svg', './assets/icon-192.png'];
 const VERSIONED = ['./assets/style.css', './assets/theme.js', './assets/core.js', './assets/app.js'];
@@ -17,15 +17,17 @@ self.addEventListener('install', (event) => {
   // cache: 'reload' skips the HTTP cache, which may still hold the previous deploy for 10 minutes. A cache
   // on the way may still hand out the previous page, though: kept, it would ask for files this version does
   // not have. Such an install fails; the worker in charge stays, and a later visit tries again.
+  // Only a cache this install made is thrown away again: one it found already is the cache of a worker
+  // with the same stamp, maybe the one in charge, which must keep working offline.
   event.waitUntil(
-    caches.open(CACHE)
+    caches.has(CACHE).then((found) => caches.open(CACHE)
       .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' })))
         .then(() => cache.match('./index.html'))
         .then((res) => res.text())
         .then((html) => {
           if (html.indexOf('?v=' + VERSION + '"') < 0) throw new Error('the page is not from version ' + VERSION);
         }))
-      .catch((err) => caches.delete(CACHE).then(() => { throw err; }))
+      .catch((err) => (found ? Promise.reject(err) : caches.delete(CACHE).then(() => { throw err; }))))
       .then(() => self.skipWaiting())
   );
 });

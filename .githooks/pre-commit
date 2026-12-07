@@ -2,4 +2,8 @@
 # Refuse a commit whose files do not carry their version stamp. Installed apps keep the files of each
 # stamp, so a change committed under the old stamp would never reach them. The fix: python3 tools/stamp.py
 # Turned on once per clone with: git config core.hooksPath .githooks
-exec python3 -I tools/stamp.py --check
+# What is checked is what is being committed (the index), not the working folder.
+tmp="$(mktemp -d)" || exit 1
+trap 'rm -rf "$tmp"' EXIT
+git checkout-index -a --prefix="$tmp/" || exit 1
+python3 -I "$tmp/tools/stamp.py" --check
