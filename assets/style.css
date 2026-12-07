@@ -15,7 +15,7 @@
   --border-strong: #c7ccd8;
   --text: #1b1f2a;
   --muted: #5d6476;
-  --faint: #8c93a5;
+  --faint: #646b7e;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-weak: #ecebfd;
@@ -50,7 +50,7 @@
   --border-strong: #3c4252;
   --text: #e6e8ee;
   --muted: #a3aabb;
-  --faint: #737b8f;
+  --faint: #8a92a6;
   --accent: #8b85ff;
   --accent-hover: #a39eff;
   --accent-weak: #26244a;
@@ -320,6 +320,7 @@ main { flex: 1; padding-top: 20px; padding-bottom: 28px; }
   font-size: 13px;
 }
 .preview-label { font-weight: 600; margin-right: 2px; }
+.preview-note { color: var(--faint); font-size: 12px; }
 .hint { color: var(--faint); }
 .hint code { font-size: 11.5px; padding: 0 5px; }
 .hint kbd { font-size: 10.5px; padding: 1px 4px; }
@@ -748,6 +749,27 @@ textarea { min-height: 84px; resize: vertical; }
 .help-body p { margin: 0; color: var(--muted); font-size: 13.5px; }
 .help-body section:last-child { padding-bottom: 10px; }
 
+/* ---------- save error ---------- */
+.save-error {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  color: var(--red);
+  background: var(--red-weak);
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.link-btn {
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* ---------- toast ---------- */
 .toast {
   position: fixed;
@@ -766,9 +788,10 @@ textarea { min-height: 84px; resize: vertical; }
   font-size: 14px;
   opacity: 0;
   transform: translate(-50%, 16px);
+  pointer-events: none;
   transition: opacity .2s, transform .25s var(--ease);
 }
-.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 .toast-msg { padding: 4px 0; }
 .toast-undo {
   flex: none;
@@ -826,7 +849,7 @@ textarea { min-height: 84px; resize: vertical; }
   .stat-todo { display: none; }
   .stat-num { font-size: 18px; }
   .stat-label { font-size: 11.5px; }
-  .btn kbd, .hint kbd { display: none; }
+  .btn kbd, .hint-keys { display: none; }
   .empty-card { padding: 24px 18px 20px; }
   .dlg-head, .dlg-body, .dlg-foot { padding-left: 14px; padding-right: 14px; }
 }
@@ -839,6 +862,24 @@ textarea { min-height: 84px; resize: vertical; }
 @media (hover: none) {
   .card-act { opacity: 1; }
   .card:hover { transform: none; box-shadow: var(--shadow-1); }
+  .hint-keys { display: none; }
+}
+
+@media (pointer: coarse) {
+  /* A 40px hit area around the small card controls; what is drawn stays the same size. */
+  .card-check {
+    width: 40px;
+    height: 40px;
+    margin: -9px -9px -9px -10px;
+    border: 9px solid transparent;
+    background-clip: padding-box;
+    box-shadow: inset 0 0 0 2px var(--border-strong);
+  }
+  .card-check:hover { border-color: transparent; }
+  .card-check:checked { border-color: transparent; box-shadow: inset 0 0 0 2px var(--green); }
+  .card-act { width: 40px; height: 40px; margin: -10px -8px -10px 0; }
+  /* iOS zooms the page into any field under 16px. */
+  input, select, textarea { font-size: 16px !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

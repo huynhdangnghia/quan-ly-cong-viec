@@ -70,6 +70,11 @@ function quickAdd(text) {
 function key(el, k) {
   el.dispatchEvent(new W.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
 }
+function keyWith(el, k, mods) {
+  el.dispatchEvent(new W.KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, mods)));
+}
+var toastShown = function () { return $('#toast').classList.contains('show'); };
+var focusedId = function () { return D.activeElement && D.activeElement.getAttribute('data-id'); };
 function drag(dt) {
   return function (el, type, init) {
     el.dispatchEvent(new W.DragEvent(type, Object.assign({ bubbles: true, cancelable: true, dataTransfer: dt }, init || {})));
@@ -89,6 +94,7 @@ test('first run shows the onboarding panel instead of an empty board', async fun
   await open();
   assert.ok(!$('#empty').hidden, 'onboarding visible');
   assert.ok($('#board').hidden, 'board hidden');
+  assert.ok($('#empty [data-action="import"]'), 'a way to bring in a backup');
 });
 
 test('quick add turns "@mai !cao #dự-án" into a card in Cần làm', async function () {
@@ -119,6 +125,27 @@ test('quick add previews what it understood while typing', async function () {
   assert.ok(text.indexOf('Hôm nay') >= 0, text);
   assert.ok(text.indexOf('#nhóm') >= 0, text);
   assert.ok(/cao/i.test(text), text);
+});
+
+test('the quick add preview also shows what the active filters will add', async function () {
+  seed([T({ id: 'x', title: 'Có sẵn', due: dayKey(0), tags: ['nhà'] })]);
+  await open();
+  $('.filter-chip[data-filter="today"]').click();
+  $('.tag-chip[data-tag="nhà"]').click();
+  typeInto($('#quick-input'), 'Mua sữa');
+  var text = $('#quick-preview').textContent;
+  assert.ok(text.indexOf('Hôm nay') >= 0, text);
+  assert.ok(text.indexOf('#nhà') >= 0, text);
+  assert.ok(text.indexOf('bộ lọc') >= 0, text);
+});
+
+test('the preview is not rewritten while what it says stays the same', async function () {
+  reset();
+  await open();
+  typeInto($('#quick-input'), 'Mua');
+  var first = $('#quick-preview').firstChild;
+  typeInto($('#quick-input'), 'Mua sữa');
+  assert.ok($('#quick-preview').firstChild === first, 'same node, nothing to re-announce');
 });
 
 test('quick add refuses a task without a title', async function () {
@@ -186,6 +213,23 @@ test('dragging reorders cards inside a column', async function () {
   assert.deepEqual(titles(cardsIn('todo')), ['C', 'A', 'B']);
 });
 
+test('with an automatic sort, dragging inside a column leaves the manual order alone', async function () {
+  seed([T({ id: 'a', title: 'A', order: 0, priority: 1 }), T({ id: 'b', title: 'B', order: 1, priority: 3 }),
+    T({ id: 'c', title: 'C', order: 2, priority: 2 })], { sort: 'priority' });
+  await open();
+  assert.deepEqual(titles(cardsIn('todo')), ['B', 'C', 'A']);
+  var fire = drag(new W.DataTransfer());
+  var zone = $('.cards[data-status="todo"]');
+  var top = $('.card[data-id="b"]').getBoundingClientRect().top + 2;
+  fire($('.card[data-id="c"]'), 'dragstart');
+  fire(zone, 'dragover', { clientY: top });
+  fire(zone, 'drop', { clientY: top });
+  var orders = {};
+  stored().tasks.forEach(function (t) { orders[t.id] = t.order; });
+  assert.deepEqual(orders, { a: 0, b: 1, c: 2 });
+  assert.ok(toastShown() && $('#toast').textContent.indexOf('Thủ công') >= 0, $('#toast').textContent);
+});
+
 // ---------- editor ----------
 test('the editor saves title, priority, due date, tags and checklist', async function () {
   seed([T({ id: 'a', title: 'Báo cáo' })]);
@@ -242,10 +286,68 @@ test('deleting from the editor can be undone from the toast', async function () 
   $('#f-delete').click();
   assert.ok(!$('.card[data-id="a"]'), 'card removed');
   assert.equal(stored().tasks.length, 1);
-  assert.ok(!$('#toast').hidden, 'toast shown');
+  assert.ok(toastShown(), 'toast shown');
   $('#toast .toast-undo').click();
   assert.ok($('.card[data-id="a"]'), 'card restored');
   assert.equal(stored().tasks.length, 2);
+});
+
+test('closing the editor with ✕, Esc or a click outside keeps the changes', async function () {
+  seed([T({ id: 'a', title: 'Ghi chú' })]);
+  await open();
+  var dlg = $('#task-dialog');
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'một');
+  dlg.querySelector('[data-close]').click();
+  await waitFor(function () { return stored().tasks[0].notes === 'một'; }, 'saved after ✕');
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'hai');
+  dlg.requestClose(); // what Esc and the Android back gesture do: "cancel", then "close"
+  await waitFor(function () { return stored().tasks[0].notes === 'hai'; }, 'saved after Esc');
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'ba');
+  dlg.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles: true }));
+  dlg.click();
+  await waitFor(function () { return stored().tasks[0].notes === 'ba'; }, 'saved after a click outside');
+  assert.ok(!dlg.open, 'dialog closed');
+  assert.ok(toastShown() && $('#toast').textContent.indexOf('Đã lưu') >= 0, $('#toast').textContent);
+});
+
+test('closing the editor with an empty title keeps the old title and the other changes', async function () {
+  seed([T({ id: 'a', title: 'Tên cũ' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), '   ');
+  typeInto($('#f-notes'), 'vẫn giữ');
+  $('#task-dialog').requestClose();
+  await waitFor(function () { return stored().tasks[0].notes === 'vẫn giữ'; }, 'notes saved');
+  assert.equal(stored().tasks[0].title, 'Tên cũ');
+});
+
+test('changes kept on close can be undone from the toast', async function () {
+  seed([T({ id: 'a', title: 'Gốc' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'Đã sửa');
+  $('#task-dialog [data-close]').click();
+  await waitFor(function () { return stored().tasks[0].title === 'Đã sửa'; }, 'saved');
+  $('#toast .toast-undo').click();
+  assert.equal(stored().tasks[0].title, 'Gốc');
+  assert.equal($('.card[data-id="a"] .card-title').textContent, 'Gốc');
+});
+
+test('opening and closing the editor without changes saves nothing', async function () {
+  seed([T({ id: 'a', title: 'Y nguyên', updatedAt: 5, tags: ['x'], due: dayKey(2),
+    checklist: [{ id: 'c1', text: 'Bước 1', done: true }] })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  $('#task-dialog [data-close]').click();
+  await sleep(60);
+  $('.card[data-id="a"]').click();
+  $('#task-form').requestSubmit();
+  await sleep(60);
+  assert.equal(stored().tasks[0].updatedAt, 5, 'not touched');
+  assert.ok(!toastShown(), 'no toast');
 });
 
 // ---------- finding things ----------
@@ -337,11 +439,78 @@ test('import merges a backup file into the board', async function () {
   assert.ok($('.card[data-id="z"]'), 'imported card shown');
 });
 
+test('an import can be undone', async function () {
+  seed([T({ id: 'a', title: 'Cũ', updatedAt: 10 })]);
+  await open();
+  pickFile(JSON.stringify({ tasks: [{ id: 'a', title: 'Mới hơn', updatedAt: 20 }, { id: 'z', title: 'Thêm mới', updatedAt: 1 }] }));
+  await waitFor(function () { return stored().tasks.length === 2; }, 'import saved');
+  $('#toast .toast-undo').click();
+  assert.deepEqual(stored().tasks.map(function (t) { return t.id + ':' + t.title; }), ['a:Cũ']);
+});
+
+test('in an iPhone home-screen app, export goes through the share sheet', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  var shared = null;
+  var downloaded = false;
+  var failWith = 'AbortError';
+  Object.defineProperty(W.navigator, 'standalone', { value: true, configurable: true });
+  W.navigator.canShare = function (d) { return !!(d && d.files && d.files.length); };
+  W.navigator.share = function (d) {
+    if (failWith) return Promise.reject(new W.DOMException('cancelled', failWith));
+    shared = d;
+    return Promise.resolve();
+  };
+  W.HTMLAnchorElement.prototype.click = function () { downloaded = true; };
+  $('#menu-btn').click();
+  $('#menu [data-action="export"]').click();
+  await sleep(60);
+  assert.equal(stored().prefs.lastExport, null, 'a cancelled share is not a backup');
+  failWith = null;
+  $('#menu-btn').click();
+  $('#menu [data-action="export"]').click();
+  await waitFor(function () { return shared; }, 'share sheet');
+  assert.ok(!downloaded, 'no download link');
+  assert.equal(shared.files[0].name, 'cong-viec-' + dayKey(0) + '.json');
+  var data = JSON.parse(await shared.files[0].text());
+  assert.deepEqual(data.tasks.map(function (t) { return t.id; }), ['a']);
+  await waitFor(function () { return typeof stored().prefs.lastExport === 'number'; }, 'backup time saved');
+});
+
+test('if the share sheet cannot take the file, export falls back to a download', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  var downloaded = false;
+  Object.defineProperty(W.navigator, 'standalone', { value: true, configurable: true });
+  W.navigator.canShare = function () { throw new W.TypeError('not supported'); };
+  W.URL.createObjectURL = function () { return 'blob:test'; };
+  W.URL.revokeObjectURL = function () {};
+  W.HTMLAnchorElement.prototype.click = function () { downloaded = true; };
+  $('#menu-btn').click();
+  $('#menu [data-action="export"]').click();
+  await waitFor(function () { return downloaded; }, 'a download');
+  assert.equal(typeof stored().prefs.lastExport, 'number');
+});
+
+test('when the browser cannot save, a banner says so until saving works again', async function () {
+  seed([T({ id: 'a', title: 'Có sẵn' })]);
+  await open();
+  var setItem = W.Storage.prototype.setItem;
+  W.Storage.prototype.setItem = function () { throw new W.DOMException('đầy', 'QuotaExceededError'); };
+  quickAdd('Việc mới');
+  assert.ok($('#save-error') && !$('#save-error').hidden, 'banner shown');
+  assert.equal(stored().tasks.length, 1, 'nothing was saved');
+  W.Storage.prototype.setItem = setItem;
+  quickAdd('Việc nữa');
+  assert.ok($('#save-error').hidden, 'banner gone once saving works');
+  assert.equal(stored().tasks.length, 3);
+});
+
 test('a broken backup file is reported and changes nothing', async function () {
   seed([T({ id: 'a', title: 'An toàn' })]);
   await open();
   pickFile('{oops');
-  await waitFor(function () { return !$('#toast').hidden; }, 'error toast');
+  await waitFor(toastShown, 'error toast');
   assert.ok($('#toast').textContent.indexOf('JSON') >= 0, $('#toast').textContent);
   assert.equal(stored().tasks.length, 1);
 });
@@ -383,6 +552,70 @@ test('keyboard: x on a focused card completes it and keeps focus on it', async f
   assert.equal(D.activeElement.getAttribute('data-id'), 'a');
 });
 
+test('keyboard: after Delete, focus moves to a neighbour and Ctrl+Z brings the task back', async function () {
+  seed([T({ id: 'a', title: 'A', order: 0 }), T({ id: 'b', title: 'B', order: 1 }), T({ id: 'c', title: 'C', order: 2 })]);
+  await open();
+  $('.card[data-id="b"]').focus();
+  key($('.card[data-id="b"]'), 'Delete');
+  assert.equal(focusedId(), 'c', 'next card focused');
+  key($('.card[data-id="c"]'), 'Delete');
+  assert.equal(focusedId(), 'a', 'previous card focused when there is no next one');
+  keyWith(D.activeElement, 'z', { ctrlKey: true });
+  assert.deepEqual(titles(cardsIn('todo')), ['A', 'C']);
+  assert.equal(stored().tasks.length, 2);
+});
+
+test('keyboard: deleting from the editor puts focus on the next card', async function () {
+  seed([T({ id: 'a', title: 'A', order: 0 }), T({ id: 'b', title: 'B', order: 1 })]);
+  await open();
+  $('.card[data-id="a"]').focus();
+  key($('.card[data-id="a"]'), 'Enter');
+  $('#f-delete').click();
+  await waitFor(function () { return focusedId() === 'b'; }, 'focus on the next card');
+});
+
+test('keyboard: x in the list view moves focus to the next task', async function () {
+  seed([T({ id: 'a', title: 'A', due: dayKey(0) }), T({ id: 'b', title: 'B', due: dayKey(1) })], { view: 'list' });
+  await open();
+  $('.card[data-id="a"]').focus();
+  key($('.card[data-id="a"]'), 'x');
+  assert.equal(stored().tasks.filter(function (t) { return t.id === 'a'; })[0].status, 'done');
+  assert.equal(focusedId(), 'b');
+});
+
+test('keyboard: switching between board and list keeps focus on the same task', async function () {
+  seed([T({ id: 'a', title: 'A', due: dayKey(1) }), T({ id: 'b', title: 'B' })]);
+  await open();
+  $('#board .card[data-id="b"]').focus();
+  key(D.activeElement, 'l');
+  assert.ok(!$('#list').hidden, 'list view');
+  assert.ok($('#list').contains(D.activeElement) && focusedId() === 'b', D.activeElement.outerHTML.slice(0, 60));
+  key(D.activeElement, 'b');
+  assert.ok($('#board').contains(D.activeElement) && focusedId() === 'b', D.activeElement.outerHTML.slice(0, 60));
+});
+
+test('a tag chip keeps keyboard focus after it is used', async function () {
+  seed([T({ title: 'A', tags: ['nhà'] }), T({ title: 'B', tags: ['công-ty'] })]);
+  await open();
+  $('.tag-chip[data-tag="nhà"]').focus();
+  $('.tag-chip[data-tag="nhà"]').click();
+  assert.equal(D.activeElement.getAttribute('data-tag'), 'nhà', D.activeElement.outerHTML.slice(0, 80));
+});
+
+test('keyboard: Alt+↑/↓ moves a card up and down its column', async function () {
+  seed([T({ id: 'a', title: 'A', order: 0 }), T({ id: 'b', title: 'B', order: 1 }), T({ id: 'c', title: 'C', order: 2 })]);
+  await open();
+  $('.card[data-id="c"]').focus();
+  keyWith(D.activeElement, 'ArrowUp', { altKey: true });
+  keyWith(D.activeElement, 'ArrowUp', { altKey: true });
+  assert.deepEqual(titles(cardsIn('todo')), ['C', 'A', 'B']);
+  assert.equal(focusedId(), 'c', 'focus follows the card');
+  keyWith(D.activeElement, 'ArrowDown', { altKey: true });
+  assert.deepEqual(titles(cardsIn('todo')), ['A', 'C', 'B']);
+  var saved = stored().tasks.slice().sort(function (x, y) { return x.order - y.order; });
+  assert.deepEqual(saved.map(function (t) { return t.id; }), ['a', 'c', 'b']);
+});
+
 test('the theme toggle switches between light and dark and remembers it', async function () {
   seed([T({ title: 'A' })], { theme: 'light' });
   await open();
@@ -390,6 +623,32 @@ test('the theme toggle switches between light and dark and remembers it', async 
   $('#theme-toggle').click();
   assert.equal(D.documentElement.getAttribute('data-theme'), 'dark');
   assert.equal(stored().prefs.theme, 'dark');
+});
+
+test('the logo link stays on the current board', async function () {
+  seed([T({ title: 'A' })]);
+  await open();
+  assert.equal($('.brand').getAttribute('href'), './?ns=' + NS);
+});
+
+test('messages go through a live region that is always present', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  var box = $('#toast');
+  var css = W.getComputedStyle(box);
+  assert.ok(!box.hidden && css.display !== 'none' && css.visibility !== 'hidden', 'present before any message');
+  assert.equal(box.getAttribute('role'), 'status');
+  assert.ok(!$('#menu-btn').hasAttribute('aria-haspopup'), 'the ⋯ button is not announced as a menu');
+});
+
+test('every file the service worker keeps for offline use exists', async function () {
+  var src = await (await fetch('../sw.js', { cache: 'no-store' })).text();
+  var list = /SHELL = \[([\s\S]*?)\]/.exec(src)[1].match(/'[^']+'/g).map(function (s) { return s.slice(1, -1); });
+  assert.ok(list.length >= 8, 'found the list: ' + list.join(' '));
+  for (var i = 0; i < list.length; i++) {
+    var res = await fetch('../' + list[i], { cache: 'no-store' });
+    assert.ok(res.ok, list[i] + ' → ' + res.status);
+  }
 });
 
 test('task titles are shown as text, never run as HTML', async function () {
@@ -410,7 +669,7 @@ test('corrupt saved data is kept aside and the app still starts', async function
   var backups = Object.keys(localStorage).filter(function (k) { return k.indexOf(KEY + ':corrupt-') === 0; });
   assert.equal(backups.length, 1);
   assert.equal(localStorage.getItem(backups[0]), '{broken');
-  assert.ok(!$('#toast').hidden, 'user is told');
+  assert.ok(toastShown(), 'user is told');
   reset();
 });
 

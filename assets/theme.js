@@ -1,8 +1,8 @@
 // Apply the saved (or system) theme before the page paints, so dark mode never flashes white.
+// Runs right after core.js, which knows the storage key of the board in the address (?ns=…).
 (function () {
   try {
-    var ns = (new URLSearchParams(location.search).get('ns') || '').replace(/[^\w-]/g, '').slice(0, 40);
-    var raw = localStorage.getItem('qlcv:v1' + (ns ? ':' + ns : ''));
+    var raw = localStorage.getItem(window.TaskCore.storageKey(location.search));
     var theme = raw ? (JSON.parse(raw).prefs || {}).theme : null;
     if (theme !== 'dark' && theme !== 'light') {
       theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';

@@ -9,8 +9,8 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
   // ?ns=ten lets one browser keep several separate boards (and keeps tests away from real data).
-  const NS = (new URLSearchParams(location.search).get('ns') || '').replace(/[^\w-]/g, '').slice(0, 40);
-  const KEY = 'qlcv:v1' + (NS ? ':' + NS : '');
+  const NS = C.boardName(location.search);
+  const KEY = C.storageKey(location.search);
   const DONE_LIMIT = 20;
   const WIP_LIMIT = 3;
   const PRIO_LABEL = ['không', 'thấp', 'trung bình', 'cao'];
@@ -26,8 +26,8 @@
     ['later', 'Sau này'], ['nodate', 'Không có hạn'], ['done', 'Đã xong']
   ];
   const HINT = '<span class="hint">Mẹo: <code>@mai</code> <code>@t6</code> <code>@25/12</code> đặt hạn · ' +
-    '<code>!cao</code> <code>!tb</code> <code>!thấp</code> ưu tiên · <code>#nhãn</code> gắn nhãn · ' +
-    'phím <kbd>N</kbd> để gõ nhanh</span>';
+    '<code>!cao</code> <code>!tb</code> <code>!thấp</code> ưu tiên · <code>#nhãn</code> gắn nhãn' +
+    '<span class="hint-keys"> · phím <kbd>N</kbd> để gõ nhanh</span></span>';
 
   const svg = (body, cls) => `<svg class="ic${cls ? ' ' + cls : ''}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
   const ICON = {
@@ -43,8 +43,9 @@
   let state = { tasks: [], prefs: C.defaultPrefs() };
   const ui = {
     filter: 'all', tag: null, query: '', showAllDone: false, showDoneGroup: false,
-    editingId: null, draftChecklist: [], dragId: null, lastToday: C.todayKey(), sortHintShown: false
+    editingId: null, draftChecklist: [], dragId: null, lastToday: C.todayKey()
   };
+  const SORT_HINT = 'Đang sắp xếp tự động. Chọn “Thủ công (kéo thả)” ở mục Sắp xếp để tự xếp thứ tự.';
 
   // ---------- helpers ----------
   const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -55,7 +56,8 @@
   });
   const shorten = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
   const findTask = (id) => state.tasks.find((t) => t.id === id);
-  const cardEl = (id) => $('.card[data-id="' + CSS.escape(id) + '"]');
+  // The card in the view on screen (the other view may still hold an old, hidden copy).
+  const cardEl = (id) => $('.card[data-id="' + CSS.escape(id) + '"]', $(state.prefs.view === 'list' ? '#list' : '#board'));
 
   // ---------- storage ----------
   function load() {
@@ -76,14 +78,17 @@
     return null;
   }
 
+  /** Write to localStorage. A failure shows a banner that stays until a later save works. */
   function save() {
+    let ok = true;
     try {
       localStorage.setItem(KEY, C.serialize(state));
-      return true;
     } catch (e) {
-      toast('Không lưu được: bộ nhớ trình duyệt đã đầy hoặc bị chặn.');
-      return false;
+      ok = false;
     }
+    const banner = $('#save-error');
+    if (banner) banner.hidden = ok;
+    return ok;
   }
 
   function setTasks(tasks) {
@@ -147,12 +152,58 @@
       `</div>${action}</article>`;
   }
 
+  // ---------- keyboard focus across re-renders ----------
+  // Can this element take focus? (Chrome still gives boxes to what sits inside a closed <details>.)
+  const isShown = (el) => !!el && !el.closest('details:not([open])') &&
+    (el.checkVisibility ? el.checkVisibility() : el.getClientRects().length > 0);
+
+  /** Ids of the cards around `card`, nearest first: below it, then above it; its column (or the list) first. */
+  function neighbourIds(card) {
+    const around = (cards) => {
+      const i = cards.indexOf(card);
+      return cards.slice(i + 1).concat(cards.slice(0, i).reverse()).map((c) => c.dataset.id);
+    };
+    const scope = state.prefs.view === 'list' ? $('#list') : card.closest('.cards');
+    return around($$('.card', scope || $('#main'))).concat(around($$('#main .card')));
+  }
+
+  function focusFirstCard(ids) {
+    for (const id of ids) {
+      const el = cardEl(id);
+      if (isShown(el)) {
+        el.focus();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** What has keyboard focus now, so that render() can put it back, or on a neighbour if it went away. */
+  function captureFocus() {
+    const active = document.activeElement;
+    if (!active || !active.closest) return null;
+    const card = active.closest('.card');
+    if (card) return { id: card.dataset.id, check: active.classList.contains('card-check'), near: neighbourIds(card) };
+    if (active.classList.contains('tag-chip')) return { tag: active.dataset.tag };
+    return null;
+  }
+
+  function restoreFocus(f) {
+    if (!f) return;
+    if (f.tag != null) {
+      const chip = $('.tag-chip[data-tag="' + CSS.escape(f.tag) + '"]');
+      if (chip) chip.focus({ preventScroll: true });
+      return;
+    }
+    const el = cardEl(f.id);
+    if (isShown(el)) (f.check ? el.querySelector('.card-check') : el).focus({ preventScroll: true });
+    else focusFirstCard(f.near);
+  }
+
   function render() {
     const today = C.todayKey();
     ui.lastToday = today;
-    const active = document.activeElement;
-    const focusCard = active && active.closest ? active.closest('.card') : null;
-    const focus = focusCard ? { id: focusCard.dataset.id, check: active.classList.contains('card-check') } : null;
+    const focus = captureFocus();
 
     const hasTasks = state.tasks.length > 0;
     const isList = state.prefs.view === 'list';
@@ -172,11 +223,9 @@
       if (isList) renderList(visible, today);
       else renderBoard(visible, today);
     }
+    renderPreview(); // filters (and the date) change what a new task would get
 
-    if (focus) {
-      const el = cardEl(focus.id);
-      if (el) (focus.check ? el.querySelector('.card-check') : el).focus({ preventScroll: true });
-    }
+    restoreFocus(focus);
   }
 
   function renderFilters(today) {
@@ -260,24 +309,41 @@
     $('#list').innerHTML = html || '<p class="col-empty">Không có việc phù hợp với bộ lọc.</p>';
   }
 
+  /** What a new task gets from the active filters, so that it stays in view once added. */
+  function filterDefaults(p, today) {
+    const add = {};
+    if (!p.due && ui.filter === 'today') add.due = today;
+    if (!p.priority && ui.filter === 'high') add.priority = 3;
+    if (ui.tag && p.tags.indexOf(ui.tag) < 0) add.tag = ui.tag;
+    return add;
+  }
+
+  let previewHTML = '';
   function renderPreview() {
     const input = $('#quick-input');
-    input.removeAttribute('aria-invalid');
-    const box = $('#quick-preview');
-    if (!input.value.trim()) {
-      box.innerHTML = HINT;
-      return;
+    let html = HINT;
+    if (input.value.trim()) {
+      const today = C.todayKey();
+      const p = C.parseQuickAdd(input.value, today);
+      const add = filterDefaults(p, today);
+      const due = p.due || add.due;
+      const priority = p.priority || add.priority;
+      const chips = [];
+      if (due) {
+        const info = C.dueInfo(due, today);
+        chips.push(`<span class="chip chip-due due-${info.state}">${ICON.cal}${esc(info.label)} · ${fmtDate(due)}</span>`);
+      }
+      if (priority) chips.push(`<span class="chip chip-prio p${priority}">${ICON.flag}Ưu tiên ${PRIO_LABEL[priority]}</span>`);
+      p.tags.concat(add.tag ? [add.tag] : []).forEach((tag) => chips.push(`<span class="chip chip-tag">#${esc(tag)}</span>`));
+      if (chips.length) {
+        html = '<span class="preview-label">Hiểu là:</span>' + chips.join('') +
+          (Object.keys(add).length ? '<span class="preview-note">(có phần thêm theo bộ lọc đang chọn)</span>' : '');
+      }
     }
-    const today = C.todayKey();
-    const p = C.parseQuickAdd(input.value, today);
-    const chips = [];
-    if (p.due) {
-      const info = C.dueInfo(p.due, today);
-      chips.push(`<span class="chip chip-due due-${info.state}">${ICON.cal}${esc(info.label)} · ${fmtDate(p.due)}</span>`);
-    }
-    if (p.priority) chips.push(`<span class="chip chip-prio p${p.priority}">${ICON.flag}Ưu tiên ${PRIO_LABEL[p.priority]}</span>`);
-    p.tags.forEach((tag) => chips.push(`<span class="chip chip-tag">#${esc(tag)}</span>`));
-    box.innerHTML = chips.length ? '<span class="preview-label">Hiểu là:</span>' + chips.join('') : HINT;
+    // The box is a live region: rewrite it only when what it says changes, not on every key.
+    if (html === previewHTML) return;
+    previewHTML = html;
+    $('#quick-preview').innerHTML = html;
   }
 
   // ---------- task actions ----------
@@ -305,10 +371,11 @@
       input.focus();
       return;
     }
-    // Keep the new task visible under the active filter when that is unambiguous.
-    if (!p.due && ui.filter === 'today') p.due = today;
-    if (!p.priority && ui.filter === 'high') p.priority = 3;
-    if (ui.tag && p.tags.indexOf(ui.tag) < 0) p.tags.push(ui.tag);
+    // Keep the new task visible under the active filter (the preview shows this too).
+    const add = filterDefaults(p, today);
+    if (add.due) p.due = add.due;
+    if (add.priority) p.priority = add.priority;
+    if (add.tag) p.tags.push(add.tag);
     const task = C.createTask(Object.assign({}, p, { status: 'todo', order: C.topOrder(state.tasks, 'todo') }), Date.now());
     setTasks(state.tasks.concat(task));
     input.value = '';
@@ -328,6 +395,7 @@
     toast(message, () => {
       const present = new Set(state.tasks.map((t) => t.id));
       setTasks(state.tasks.concat(gone.filter((t) => !present.has(t.id))));
+      focusIfLost(gone[0].id);
     });
   }
 
@@ -363,31 +431,68 @@
   }
 
   // ---------- export / import ----------
-  function exportData() {
+  async function exportData() {
     const now = Date.now();
+    const name = 'cong-viec-' + C.todayKey(now) + '.json';
     const data = { app: 'quan-ly-cong-viec', version: 1, exportedAt: new Date(now).toISOString(), tasks: state.tasks };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
+    const json = JSON.stringify(data, null, 2);
+    const count = state.tasks.length;
+    const exported = () => {
+      setPref('lastExport', now);
+      toast('Đã xuất ' + count + ' việc ra file ' + name + '.');
+    };
+    // An app added to the iPhone home screen cannot download files: hand the file to the share sheet
+    // ("Lưu vào Tệp", AirDrop, email…). Everywhere else a normal download works.
+    let file = null;
+    try {
+      if (navigator.standalone === true && navigator.canShare) {
+        file = new File([json], name, { type: 'application/json' });
+        if (!navigator.canShare({ files: [file] })) file = null;
+      }
+    } catch (err) {
+      file = null; // no file sharing here: download instead
+    }
+    if (file) {
+      try {
+        await navigator.share({ files: [file], title: name });
+        exported();
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') toast('Không chia sẻ được file sao lưu: ' + (err && err.message) + '.');
+      }
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'cong-viec-' + C.todayKey(now) + '.json';
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    setPref('lastExport', now);
-    toast('Đã xuất ' + state.tasks.length + ' việc ra file ' + a.download + '.');
+    exported();
   }
 
   async function importFile(file) {
+    let incoming;
     try {
-      const incoming = C.parseImport(await file.text(), Date.now());
-      const r = C.mergeTasks(state.tasks, incoming);
-      setTasks(r.tasks);
-      toast('Đã nhập: ' + r.added + ' việc mới, ' + r.updated + ' việc được cập nhật.');
+      incoming = C.parseImport(await file.text(), Date.now());
     } catch (err) {
       toast('Không nhập được: ' + err.message + '.');
+      return;
     }
+    const before = new Map(state.tasks.map((t) => [t.id, t]));
+    const r = C.mergeTasks(state.tasks, incoming);
+    const fromFile = new Map(r.tasks.filter((t) => before.get(t.id) !== t).map((t) => [t.id, t]));
+    setTasks(r.tasks);
+    toast('Đã nhập: ' + r.added + ' việc mới, ' + r.updated + ' việc được cập nhật.', fromFile.size ? () => {
+      // Take back what the file brought in, except tasks edited again since.
+      const next = [];
+      state.tasks.forEach((t) => {
+        if (fromFile.get(t.id) !== t) next.push(t);
+        else if (before.has(t.id)) next.push(before.get(t.id));
+      });
+      setTasks(next);
+    } : null);
   }
 
   function updateLastExport() {
@@ -402,24 +507,43 @@
 
   // ---------- toast ----------
   let toastTimer = 0;
+  let undoAction = null; // what the "Hoàn tác" button (or Ctrl+Z) of the visible toast does
   function toast(message, undo) {
     const el = $('#toast');
     el.querySelector('.toast-msg').textContent = message;
-    const btn = el.querySelector('.toast-undo');
-    btn.hidden = !undo;
-    btn.onclick = undo ? () => { hideToast(); undo(); } : null;
-    el.hidden = false;
+    undoAction = undo || null;
+    el.querySelector('.toast-undo').hidden = !undo;
+    el.hidden = false; // (pages cached before this version still have the attribute)
     el.classList.remove('show');
     void el.offsetWidth; // restart the slide-in
     el.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, undo ? 7000 : 4500);
+    armToastTimer();
   }
+  function armToastTimer() {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, undoAction ? 7000 : 4500);
+  }
+  // Hiding only fades the toast out: it is a live region and must stay in the page for screen
+  // readers to hear the next message. Its text is cleared once the fade is over.
   function hideToast() {
     clearTimeout(toastTimer);
+    undoAction = null;
     const el = $('#toast');
     el.classList.remove('show');
-    el.hidden = true;
+    el.querySelector('.toast-undo').hidden = true;
+    toastTimer = setTimeout(() => { el.querySelector('.toast-msg').textContent = ''; }, 300);
+  }
+  function runUndo() {
+    const undo = undoAction;
+    hideToast();
+    if (undo) undo();
+  }
+  /** After an undo from the toast button, focus would be lost: put it on the task that came back. */
+  function focusIfLost(id) {
+    const active = document.activeElement;
+    if (active && active !== document.body && !$('#toast').contains(active)) return;
+    const el = cardEl(id);
+    if (isShown(el)) el.focus();
   }
 
   // ---------- menu ----------
@@ -463,6 +587,7 @@
     const t = findTask(id);
     if (!t) return;
     ui.editingId = id;
+    editorExit = null;
     ui.draftChecklist = t.checklist.map((c) => Object.assign({}, c));
     const title = $('#f-title');
     title.value = t.title;
@@ -480,8 +605,19 @@
     title.focus();
   }
 
-  function closeEditor() {
-    if (dlg.open) dlg.close();
+  // How the editor was closed: 'save', 'discard' (Hủy), 'delete' or 'kept'. ✕, Esc, the Android back
+  // gesture and a click outside all keep what was typed ('kept'), like a notes app does.
+  let editorExit = null;
+  function closeEditor(how) {
+    if (!dlg.open) return;
+    editorExit = how;
+    dlg.close();
+  }
+  function dismissEditor() {
+    if (!dlg.open) return;
+    const id = ui.editingId;
+    closeEditor('kept');
+    keepEditorChanges(id);
   }
 
   function addChecklistItem(input) {
@@ -492,47 +628,85 @@
     renderChecklist();
   }
 
+  /** What the editor says the task should be. Call once per save: a pending step gets a new id. */
+  function editorValues(t) {
+    const form = $('#task-form');
+    const checklist = ui.draftChecklist
+      .map((c) => ({ id: c.id, text: c.text.trim(), done: !!c.done }))
+      .filter((c) => c.text);
+    const pending = $('#f-check-new').value.trim(); // typed but not yet confirmed with Enter
+    if (pending) checklist.push({ id: C.uid(), text: pending, done: false });
+    const due = $('#f-due').value;
+    return {
+      title: $('#f-title').value.trim(),
+      status: form.elements.status.value || t.status,
+      priority: Number(form.elements.priority.value) || 0,
+      due: C.isValidKey(due) ? due : null,
+      tags: C.parseTagInput($('#f-tags').value),
+      notes: $('#f-notes').value,
+      checklist
+    };
+  }
+
+  function editorChanged(t, v) {
+    const sameSteps = v.checklist.length === t.checklist.length && v.checklist.every((c, i) =>
+      c.id === t.checklist[i].id && c.text === t.checklist[i].text && c.done === !!t.checklist[i].done);
+    return v.title !== t.title || v.status !== t.status || v.priority !== t.priority || v.due !== t.due ||
+      v.notes !== t.notes.replace(/\r\n?/g, '\n') || v.tags.join('\n') !== t.tags.join('\n') || !sameSteps;
+  }
+
+  /** Write the editor's values into the task; returns the stored task. */
+  function commitEditor(t, v) {
+    const now = Date.now();
+    const next = Object.assign({}, t, {
+      title: v.title, priority: v.priority, due: v.due, tags: v.tags, notes: v.notes, checklist: v.checklist,
+      updatedAt: now
+    });
+    let tasks = state.tasks.map((x) => (x.id === t.id ? next : x));
+    if (v.status !== t.status) {
+      tasks = v.status === 'done'
+        ? tasks.map((x) => (x.id === t.id ? C.withStatus(x, 'done', now) : x))
+        : C.moveTask(tasks, t.id, v.status, firstIdIn(v.status, t.id), now);
+    }
+    setTasks(tasks);
+    return findTask(t.id);
+  }
+
   function saveEditor() {
     const t = findTask(ui.editingId);
     if (!t) {
-      closeEditor();
+      closeEditor('discard');
       return;
     }
-    const titleInput = $('#f-title');
-    const title = titleInput.value.trim();
-    if (!title) {
+    const v = editorValues(t);
+    if (!v.title) {
+      const titleInput = $('#f-title');
       titleInput.setAttribute('aria-invalid', 'true');
       titleInput.focus();
       return;
     }
-    addChecklistItem($('#f-check-new')); // typed but not yet confirmed with Enter
-    const form = $('#task-form');
-    const status = form.elements.status.value || t.status;
-    const priority = Number(form.elements.priority.value) || 0;
-    const due = $('#f-due').value;
-    const now = Date.now();
-    const next = Object.assign({}, t, {
-      title,
-      priority,
-      due: C.isValidKey(due) ? due : null,
-      tags: C.parseTagInput($('#f-tags').value),
-      notes: $('#f-notes').value,
-      checklist: ui.draftChecklist
-        .map((c) => ({ id: c.id, text: c.text.trim(), done: !!c.done }))
-        .filter((c) => c.text),
-      updatedAt: now
+    closeEditor('save');
+    if (editorChanged(t, v)) commitEditor(t, v);
+    const el = cardEl(t.id);
+    if (isShown(el)) el.focus({ preventScroll: true });
+  }
+
+  /** ✕, Esc, the back gesture or a click outside: keep the changes (an empty title keeps the old one). */
+  function keepEditorChanges(id) {
+    const t = findTask(id);
+    if (!t) return;
+    const v = editorValues(t);
+    if (!v.title) v.title = t.title;
+    if (!editorChanged(t, v)) return;
+    const saved = commitEditor(t, v);
+    toast('Đã lưu thay đổi.', () => {
+      if (findTask(id) !== saved) {
+        toast('Việc này vừa được sửa tiếp nên không hoàn tác được.');
+        return;
+      }
+      setTasks(state.tasks.map((x) => (x.id === id ? Object.assign({}, t, { updatedAt: Date.now() }) : x)));
+      focusIfLost(id);
     });
-    let tasks = state.tasks.map((x) => (x.id === t.id ? next : x));
-    if (status !== t.status) {
-      tasks = status === 'done'
-        ? tasks.map((x) => (x.id === t.id ? C.withStatus(x, 'done', now) : x))
-        : C.moveTask(tasks, t.id, status, firstIdIn(status, t.id), now);
-    }
-    const returnTo = t.id;
-    closeEditor();
-    setTasks(tasks);
-    const el = cardEl(returnTo);
-    if (el) el.focus({ preventScroll: true });
   }
 
   // ---------- drag & drop (desktop) ----------
@@ -599,11 +773,14 @@
       const t = findTask(id);
       endDrag();
       if (!t) return;
-      if (t.status === status && state.prefs.sort !== 'manual' && !ui.sortHintShown) {
-        ui.sortHintShown = true;
-        toast('Đang sắp xếp tự động. Chọn “Thủ công (kéo thả)” ở mục Sắp xếp để tự xếp thứ tự.');
+      const manual = state.prefs.sort === 'manual';
+      if (t.status === status && !manual) {
+        toast(SORT_HINT); // the column is sorted for the user: there is no order to change
+        return;
       }
-      setTasks(C.moveTask(state.tasks, id, status, before ? before.dataset.id : null, Date.now()));
+      // Under an automatic sort the drop position means nothing: land on top, as the ▶ button does.
+      const beforeId = manual ? (before ? before.dataset.id : null) : firstIdIn(status, id);
+      setTasks(C.moveTask(state.tasks, id, status, beforeId, Date.now()));
     });
     board.addEventListener('dragend', endDrag);
   }
@@ -630,6 +807,22 @@
       }
     }
   }
+
+  /** Alt+↑/↓: move a card up or down its column (the board in manual order only). */
+  function nudgeCard(card, step) {
+    const t = findTask(card.dataset.id);
+    if (!t) return;
+    if (state.prefs.view !== 'board') return toast('Dạng Danh sách xếp theo hạn chót. Chuyển sang dạng Bảng để tự xếp thứ tự.');
+    if (t.status === 'done') return toast('Cột Xong luôn xếp theo lúc hoàn thành.');
+    if (state.prefs.sort !== 'manual') return toast(SORT_HINT);
+    const cards = $$('.card', card.closest('.cards'));
+    const j = cards.indexOf(card) + step;
+    if (j < 0 || j >= cards.length) return;
+    const before = step < 0 ? cards[j] : cards[j + 1];
+    setTasks(C.moveTask(state.tasks, t.id, t.status, before ? before.dataset.id : null, Date.now()));
+  }
+
+  const isTyping = (el) => !!(el && el.closest && el.closest('input, textarea, select, [contenteditable="true"]'));
 
   function onCardKey(e, card) {
     const id = card.dataset.id;
@@ -664,12 +857,23 @@
       $('#menu-btn').focus();
       return;
     }
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-    if ($('dialog[open]')) return;
+    if (e.defaultPrevented || e.isComposing || $('dialog[open]')) return;
     const el = e.target;
-    if (el.classList && el.classList.contains('card') && onCardKey(e, el)) return;
-    const typing = el.closest && el.closest('input, textarea, select, [contenteditable="true"]');
-    if (typing) {
+    const onCard = !!(el.classList && el.classList.contains('card'));
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z') &&
+        undoAction && !isTyping(el)) {
+      e.preventDefault(); // inside a text field Ctrl+Z stays the browser's own text undo
+      runUndo();
+      return;
+    }
+    if (onCard && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      nudgeCard(el, e.key === 'ArrowUp' ? -1 : 1);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (onCard && onCardKey(e, el)) return;
+    if (isTyping(el)) {
       if (e.key === 'Escape') {
         if (el.id === 'search' && el.value) {
           el.value = '';
@@ -716,7 +920,10 @@
       e.preventDefault();
       addFromQuickInput();
     });
-    $('#quick-input').addEventListener('input', renderPreview);
+    $('#quick-input').addEventListener('input', (e) => {
+      e.target.removeAttribute('aria-invalid');
+      renderPreview();
+    });
     $('#search').addEventListener('input', (e) => {
       ui.query = e.target.value;
       render();
@@ -804,10 +1011,10 @@
         $('#f-check-new').focus();
       }
     });
-    $('#f-cancel').addEventListener('click', closeEditor);
+    $('#f-cancel').addEventListener('click', () => closeEditor('discard'));
     $('#f-delete').addEventListener('click', () => {
       const t = findTask(ui.editingId);
-      closeEditor();
+      closeEditor('delete');
       if (t) removeTasks([t.id], 'Đã xóa “' + shorten(t.title, 40) + '”.');
     });
     $('.due-quick').addEventListener('click', (e) => {
@@ -835,20 +1042,41 @@
       ui.draftChecklist = ui.draftChecklist.filter((c) => c.id !== cid);
       renderChecklist();
     });
-    dlg.addEventListener('close', () => { ui.editingId = null; });
+    // Esc and the Android back gesture fire "cancel" right before the dialog closes.
+    dlg.addEventListener('cancel', dismissEditor);
+    // "close" comes later (Chrome waits for the next frame); it only catches a close nothing else handled.
+    dlg.addEventListener('close', () => {
+      if (dlg.open) return; // a late event: the editor has been opened again since
+      const id = ui.editingId;
+      const exit = editorExit;
+      editorExit = null;
+      ui.editingId = null;
+      if (!exit && id) keepEditorChanges(id);
+    });
 
     // Both dialogs: close button and click on the backdrop.
     $$('dialog').forEach((d) => {
+      const shut = d === dlg ? dismissEditor : () => d.close();
       let pressedOutside = false;
       d.addEventListener('pointerdown', (e) => { pressedOutside = e.target === d; });
       d.addEventListener('click', (e) => {
-        if ((e.target === d && pressedOutside) || e.target.closest('[data-close]')) d.close();
+        if ((e.target === d && pressedOutside) || e.target.closest('[data-close]')) shut();
         pressedOutside = false;
       });
     });
 
     document.addEventListener('keydown', onKeydown);
     bindDragAndDrop();
+
+    // Toast: "Hoàn tác" button; it stays while the pointer or keyboard focus is on it.
+    const toastEl = $('#toast');
+    toastEl.querySelector('.toast-undo').addEventListener('click', runUndo);
+    const holdToast = () => clearTimeout(toastTimer);
+    const releaseToast = () => { if (toastEl.classList.contains('show')) armToastTimer(); };
+    toastEl.addEventListener('mouseenter', holdToast);
+    toastEl.addEventListener('focusin', holdToast);
+    toastEl.addEventListener('mouseleave', releaseToast);
+    toastEl.addEventListener('focusout', releaseToast);
 
     // Another tab changed the data: follow it.
     window.addEventListener('storage', (e) => {
@@ -877,6 +1105,7 @@
 
   function init() {
     const warning = load();
+    if (NS) $('.brand').setAttribute('href', './?ns=' + encodeURIComponent(NS)); // stay on this board
     if (window.matchMedia && window.matchMedia('(max-width: 560px)').matches) {
       $('#quick-input').placeholder = 'Thêm việc… vd: Họp @mai';
     }

@@ -93,9 +93,28 @@ test('parseQuickAdd returns an empty title for blank input', function () {
 });
 
 // ---------- parseTagInput ----------
-test('parseTagInput splits on commas and spaces, strips # and de-duplicates', function () {
-  assert.deepEqual(C().parseTagInput('dự-án, #Khách  x,,X'), ['dự-án', 'khách', 'x']);
+test('parseTagInput splits on commas only and joins the words of a tag with "-"', function () {
+  assert.deepEqual(C().parseTagInput('khách hàng, dự án'), ['khách-hàng', 'dự-án']);
+  assert.deepEqual(C().parseTagInput('dự-án, #Khách  Hàng,,X, x'), ['dự-án', 'khách-hàng', 'x']);
   assert.deepEqual(C().parseTagInput('   '), []);
+});
+
+test('parseTagInput also splits space-separated hashtags', function () {
+  assert.deepEqual(C().parseTagInput('#việc #nhà'), ['việc', 'nhà']);
+  assert.deepEqual(C().parseTagInput('#khách hàng #dự án, gấp'), ['khách-hàng', 'dự-án', 'gấp']);
+});
+
+test('storageKey gives each ?ns= board its own key, accents included', function () {
+  var k = C().storageKey;
+  assert.equal(k(''), 'qlcv:v1');
+  assert.equal(k('?ns='), 'qlcv:v1');
+  assert.equal(k('?ns=e2e'), 'qlcv:v1:e2e');
+  assert.equal(k('?ns=nhà'), 'qlcv:v1:nhà');
+  assert.ok(k('?ns=nhà') !== k('?ns=nhé'), 'nhà and nhé are different boards');
+  assert.equal(k('?ns=nha%CC%80'), 'qlcv:v1:nhà', 'decomposed accents are the same board');
+  assert.equal(k('?ns=C%C3%B4ng%20Ty'), 'qlcv:v1:công-ty');
+  assert.equal(k('?x=1&ns=a/b<c>'), 'qlcv:v1:abc');
+  assert.equal(C().boardName('?ns=C%C3%B4ng%20Ty'), 'công-ty');
 });
 
 // ---------- dueInfo ----------
@@ -284,6 +303,10 @@ test('sanitizeTask rejects entries without a title', function () {
   assert.equal(C().sanitizeTask({ title: '   ' }, 1), null);
   assert.equal(C().sanitizeTask(null, 1), null);
   assert.equal(C().sanitizeTask('text', 1), null);
+});
+test('titles are kept on one line, as the title field shows them', function () {
+  assert.equal(C().sanitizeTask({ id: 'a', title: '  Dòng 1\n  dòng\t2 ' }, 1).title, 'Dòng 1 dòng 2');
+  assert.equal(C().createTask({ title: 'A\r\nB' }, 1).title, 'A B');
 });
 test('sanitizeTask repairs invalid fields', function () {
   var t = C().sanitizeTask({

@@ -1,14 +1,24 @@
-/* Offline support: always try the network first (so updates show up at once),
-   fall back to the last cached copy when there is no connection. */
-const CACHE = 'qlcv-v1';
+/* Offline support. Network first, so a new version shows up at once. The last copy from the cache
+   when there is no connection, the server fails (5xx) or it takes more than a few seconds. */
+const CACHE = 'qlcv-v2';
 const SHELL = [
   './', './index.html', './manifest.webmanifest',
   './assets/style.css', './assets/theme.js', './assets/core.js', './assets/app.js',
   './assets/icon.svg', './assets/icon-192.png'
 ];
+const SLOW_MS = 4000;
+// After the network failed or was slow, answer from the cache at once for a while, so the rest of the
+// page does not wait again and comes from the same (cached) version as the page itself.
+const PREFER_CACHE_MS = 10000;
+let preferCacheUntil = 0;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the HTTP cache, so the copy kept for offline use is the one just deployed.
+  event.waitUntil(
+    caches.open(CACHE)
+      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -24,21 +34,38 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // Pages are cached without their query string (?ns=… boards share one copy).
-  const key = req.mode === 'navigate' ? url.origin + url.pathname : req;
-  event.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res.ok && res.type === 'basic') {
-          const copy = res.clone();
-          caches.open(CACHE).then((cache) => cache.put(key, copy));
-        }
-        return res;
-      })
-      .catch(() =>
-        caches.match(key, { ignoreSearch: true }).then((hit) =>
-          hit || (req.mode === 'navigate' ? caches.match('./index.html') : Response.error())
-        )
-      )
-  );
+  const isPage = req.mode === 'navigate';
+  // Pages are kept without their query string (?ns=… boards share one copy).
+  const key = isPage ? url.origin + url.pathname : req;
+  const network = fetch(req);
+  // Keep a copy of every good answer, even one that arrives after the cache has already answered.
+  event.waitUntil(network.then((res) => {
+    if (res.status < 500) preferCacheUntil = 0;
+    if (!res.ok || res.type !== 'basic') return undefined;
+    const copy = res.clone();
+    return caches.open(CACHE).then((cache) => cache.put(key, copy));
+  }).catch(() => undefined));
+  event.respondWith(respond(network, key, isPage));
 });
+
+async function respond(network, key, isPage) {
+  const cached = await caches.match(key, { ignoreSearch: isPage });
+  if (!cached) {
+    try {
+      return await network;
+    } catch (err) {
+      const shell = isPage ? await caches.match('./index.html') : null;
+      return shell || Response.error();
+    }
+  }
+  if (Date.now() < preferCacheUntil) return cached;
+  const slow = new Promise((resolve) => setTimeout(resolve, SLOW_MS, null));
+  try {
+    const res = await Promise.race([network, slow]);
+    if (res && res.status < 500) return res;
+  } catch (err) {
+    // offline
+  }
+  preferCacheUntil = Date.now() + PREFER_CACHE_MS;
+  return cached;
+}

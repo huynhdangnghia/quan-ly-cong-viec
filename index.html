@@ -14,6 +14,7 @@
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/core.js"></script>
   <script src="assets/theme.js"></script>
 </head>
 <body>
@@ -59,7 +60,7 @@
       </button>
 
       <div class="menu">
-        <button id="menu-btn" class="icon-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu" aria-label="Tùy chọn khác" title="Tùy chọn khác">
+        <button id="menu-btn" class="icon-btn" type="button" aria-expanded="false" aria-controls="menu" aria-label="Tùy chọn khác" title="Tùy chọn khác">
           <svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
         </button>
         <div id="menu" class="menu-pop" hidden>
@@ -88,6 +89,11 @@
   </header>
 
   <main id="main" class="wrap">
+    <p id="save-error" class="save-error" role="alert" hidden>
+      Không lưu được vào bộ nhớ của trình duyệt (đầy hoặc bị chặn), nên thay đổi sẽ mất khi tải lại trang.
+      <button type="button" class="link-btn" data-action="export">Xuất dữ liệu</button> để giữ lại một bản.
+    </p>
+
     <section class="capture" aria-label="Thêm việc mới">
       <form id="quick-add" autocomplete="off">
         <svg class="ic plus" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -165,6 +171,7 @@
         <div class="empty-actions">
           <button type="button" class="btn primary" data-action="focus-add">Thêm việc đầu tiên</button>
           <button type="button" class="btn ghost" data-action="sample">Xem thử với việc mẫu</button>
+          <button type="button" class="btn ghost" data-action="import">Nhập từ file sao lưu…</button>
         </div>
         <p class="muted">Dữ liệu được lưu ngay trên trình duyệt này, không gửi đi đâu cả.</p>
       </div>
@@ -239,7 +246,7 @@
           Xóa
         </button>
         <span class="spacer"></span>
-        <button type="button" id="f-cancel" class="btn ghost">Hủy</button>
+        <button type="button" id="f-cancel" class="btn ghost" title="Đóng và bỏ các thay đổi">Hủy</button>
         <button type="submit" id="f-save" class="btn primary">Lưu <kbd>Ctrl ↵</kbd></button>
       </footer>
     </form>
@@ -275,27 +282,29 @@
             <tr><td><kbd>Enter</kbd></td><td>Mở thẻ đang chọn</td></tr>
             <tr><td><kbd>X</kbd></td><td>Đánh dấu xong / chưa xong</td></tr>
             <tr><td><kbd>S</kbd></td><td>Bắt đầu làm / đưa về Cần làm</td></tr>
-            <tr><td><kbd>Delete</kbd></td><td>Xóa thẻ (có thể hoàn tác)</td></tr>
+            <tr><td><kbd>Alt</kbd> + <kbd>↑</kbd> <kbd>↓</kbd></td><td>Đưa thẻ lên / xuống trong cột (khi sắp xếp Thủ công)</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>Xóa thẻ</td></tr>
+            <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>Hoàn tác (khi thông báo có nút Hoàn tác)</td></tr>
             <tr><td><kbd>Ctrl</kbd> + <kbd>Enter</kbd></td><td>Lưu khi đang sửa thẻ</td></tr>
-            <tr><td><kbd>Esc</kbd></td><td>Đóng hộp thoại · xóa ô tìm kiếm</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Đóng thẻ đang sửa (vẫn giữ thay đổi) · xóa ô tìm kiếm</td></tr>
           </table>
         </section>
         <section>
           <h3>Dữ liệu của bạn</h3>
           <p>Mọi thứ được lưu trong trình duyệt này (localStorage), không gửi lên máy chủ nào. Mỗi trình duyệt, mỗi thiết bị có dữ liệu riêng.
             Hãy <b>Xuất dữ liệu</b> định kỳ để sao lưu, và dùng <b>Nhập dữ liệu</b> để chuyển sang máy khác (việc trùng sẽ giữ bản sửa sau cùng).
-            Trên iPhone, nên “Thêm vào MH chính” để Safari không tự xóa dữ liệu khi lâu không mở.</p>
+            Trên iPhone, Safari có thể xóa dữ liệu của trang nếu 7 ngày không mở. Nên “Thêm vào MH chính” và luôn mở từ biểu tượng đó.
+            Lưu ý: app trên MH chính không thấy việc đã nhập trong Safari, hãy <b>Xuất dữ liệu</b> trong Safari rồi <b>Nhập dữ liệu</b> trong app.</p>
         </section>
       </div>
     </div>
   </dialog>
 
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+  <div id="toast" class="toast" role="status" aria-live="polite">
     <span class="toast-msg"></span>
     <button type="button" class="toast-undo" hidden>Hoàn tác</button>
   </div>
 
-  <script src="assets/core.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

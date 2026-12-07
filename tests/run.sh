@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # Run the browser test pages in headless Chrome and print their results.
 #   tests/run.sh                      # serve this folder on 127.0.0.1 and test it
-#   tests/run.sh core                 # only tests/core.test.html
+#   tests/run.sh core                 # only tests/core.test.html (also: e2e, sw)
 #   BASE_URL=https://huynhdangnghia.github.io/quan-ly-cong-viec tests/run.sh   # test the live site
+# "sw" (tests/sw_test.py) checks offline use; it needs its own local server, so BASE_URL skips it.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHROME="${CHROME:-$(command -v google-chrome || command -v chromium || command -v chromium-browser)}"
 [[ -x "$CHROME" ]] || { echo "Chrome/Chromium not found (set CHROME=...)" >&2; exit 2; }
+LIVE="${BASE_URL:-}"
 
 pages=()
+run_sw=0
 case "${1:-all}" in
   core) pages=(core) ;;
   e2e)  pages=(e2e) ;;
-  *)    pages=(core e2e) ;;
+  sw)   run_sw=1 ;;
+  *)    pages=(core e2e); run_sw=1 ;;
 esac
 
 WORK="$(mktemp -d)"
@@ -47,4 +51,13 @@ print(text)
 sys.exit(0 if "RESULT: PASS" in text else 1)
 PY
 done
+
+if (( run_sw )); then
+  echo "== sw  (service worker: offline, server error, slow network)"
+  if [[ -n "$LIVE" ]]; then
+    echo "skipped: needs its own local server"
+  else
+    CHROME="$CHROME" python3 -I "$ROOT/tests/sw_test.py" || status=1
+  fi
+fi
 exit $status

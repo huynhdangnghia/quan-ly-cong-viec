@@ -97,9 +97,10 @@
     return null;
   }
 
+  /** " #Khách  Hàng " → "khách-hàng" (a tag is one token, as in quick add) */
   function cleanTag(v) {
     if (typeof v !== 'string' && typeof v !== 'number') return '';
-    return String(v).normalize('NFC').trim().replace(/^#+/, '').toLowerCase();
+    return String(v).normalize('NFC').trim().replace(/^#+/, '').trim().replace(/\s+/g, '-').toLowerCase();
   }
   function uniqueTags(list) {
     const out = [];
@@ -109,7 +110,8 @@
     });
     return out;
   }
-  const parseTagInput = (text) => uniqueTags(String(text == null ? '' : text).split(/[\s,]+/));
+  /** Tags are separated by commas; "#a #b" (hashtags separated by spaces) also works. */
+  const parseTagInput = (text) => uniqueTags(String(text == null ? '' : text).split(/,|\s+(?=#)/));
 
   /** "Gửi báo cáo @mai !cao #dự-án" → { title, due, priority, tags } */
   function parseQuickAdd(text, today) {
@@ -227,12 +229,15 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
   }
 
+  /** A title is one line: the title field cannot show line breaks, so none are stored. */
+  const oneLine = (v) => String(v).replace(/\s+/g, ' ').trim();
+
   function createTask(fields, now, id) {
     const f = fields || {};
     const status = STATUSES.indexOf(f.status) >= 0 ? f.status : 'todo';
     return {
       id: id || uid(),
-      title: String(f.title == null ? '' : f.title).trim(),
+      title: oneLine(f.title == null ? '' : f.title),
       notes: typeof f.notes === 'string' ? f.notes : '',
       status,
       priority: validPriority(f.priority) ? f.priority : 0,
@@ -284,7 +289,7 @@
 
   function sanitizeTask(raw, now) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const title = typeof raw.title === 'string' || typeof raw.title === 'number' ? String(raw.title).trim() : '';
+    const title = typeof raw.title === 'string' || typeof raw.title === 'number' ? oneLine(raw.title) : '';
     if (!title) return null;
     const status = STATUSES.indexOf(raw.status) >= 0 ? raw.status : 'todo';
     const createdAt = isFiniteNum(raw.createdAt) ? raw.createdAt : now;
@@ -415,6 +420,22 @@
   const serialize = (state) =>
     JSON.stringify({ app: 'quan-ly-cong-viec', version: 1, tasks: state.tasks, prefs: state.prefs });
 
+  /** "?ns=Công Ty" → "công-ty": the name of a separate board kept in the same browser ("" = the main one). */
+  function boardName(search) {
+    let ns = '';
+    try {
+      ns = new URLSearchParams(search || '').get('ns') || '';
+    } catch (e) {
+      ns = '';
+    }
+    return ns.normalize('NFC').trim().toLowerCase().replace(/\s+/g, '-')
+      .replace(/[^\p{L}\p{M}\p{N}_-]/gu, '').slice(0, 40);
+  }
+  const storageKey = (search) => {
+    const ns = boardName(search);
+    return 'qlcv:v1' + (ns ? ':' + ns : '');
+  };
+
   root.TaskCore = {
     STATUSES,
     toKey, fromKey, addDays, diffDays, weekday, startOfWeek, todayKey, isValidKey,
@@ -422,6 +443,6 @@
     dueInfo, listGroup, matchesSearch, matchesFilter, sortActive, sortDone,
     uid, createTask, withStatus, moveTask, topOrder,
     sanitizeTask, parseImport, mergeTasks, tagCounts, computeStats,
-    defaultPrefs, loadState, serialize
+    defaultPrefs, loadState, serialize, boardName, storageKey
   };
 })(typeof window !== 'undefined' ? window : globalThis);
