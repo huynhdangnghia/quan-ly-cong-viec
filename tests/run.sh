@@ -4,6 +4,7 @@
 #   tests/run.sh core                 # only tests/core.test.html (also: e2e, sw)
 #   BASE_URL=https://huynhdangnghia.github.io/quan-ly-cong-viec tests/run.sh   # test the live site
 # "sw" (tests/sw_test.py) checks offline use; it needs its own local server, so BASE_URL skips it.
+# Locally, every run first checks that the files carry their version stamp (python3 tools/stamp.py).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,7 +37,12 @@ if [[ -z "${BASE_URL:-}" ]]; then
 fi
 
 status=0
-for p in "${pages[@]}"; do
+if [[ -z "$LIVE" ]]; then
+  echo "== stamp  (the ?v= version of the files in index.html and sw.js)"
+  python3 -I "$ROOT/tools/stamp.py" --check || status=1
+fi
+# ${pages[@]+...}: an empty array is an "unbound variable" under set -u in bash before 4.4 (macOS)
+for p in ${pages[@]+"${pages[@]}"}; do
   url="$BASE_URL/tests/$p.test.html"
   echo "== $p  ($url)"
   "$CHROME" --headless --disable-gpu --no-first-run --no-default-browser-check \

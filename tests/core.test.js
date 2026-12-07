@@ -117,6 +117,29 @@ test('storageKey gives each ?ns= board its own key, accents included', function 
   assert.equal(C().boardName('?ns=C%C3%B4ng%20Ty'), 'công-ty');
 });
 
+test('boardName cuts long names between characters, never inside one', function () {
+  var name = C().boardName('?ns=' + encodeURIComponent(new Array(40).join('a') + '𝒜𝒜'));
+  assert.equal(Array.from(name).length, 40);
+  assert.equal(encodeURIComponent(name).length > 0, true, 'a whole character: encodeURIComponent does not throw');
+});
+
+test('legacyKey finds where the first version kept the same board', function () {
+  var k = C().legacyKey;
+  assert.equal(k('?ns=Nha'), 'qlcv:v1:Nha', 'capitals were kept');
+  assert.equal(k('?ns=CongTy'), 'qlcv:v1:CongTy');
+  assert.equal(k('?ns=nh%C3%A0'), 'qlcv:v1:nh', 'accented letters were dropped');
+  assert.equal(k('?ns=vi%E1%BB%87c%20nh%C3%A0'), 'qlcv:v1:vicnh');
+  assert.equal(k('?ns=nha'), null, 'same key as today: nothing to bring over');
+  assert.equal(k('?ns=%E1%BB%87'), null, 'the old name was empty: that was the main board, not this one');
+  assert.equal(k(''), null);
+});
+
+test('any tag survives being shown in the tag field and read back', function () {
+  var tags = C().sanitizeTask({ title: 'x', tags: ['q1,2026', '# #x', ' #Khách  Hàng ', 'a#b', 'C#', '#,#', 'x,,y'] }, 1).tags;
+  assert.deepEqual(tags, ['q1-2026', 'x', 'khách-hàng', 'a#b', 'c#', 'x-y']);
+  assert.deepEqual(C().parseTagInput(tags.join(', ')), tags);
+});
+
 // ---------- dueInfo ----------
 var di = function (k) { return C().dueInfo(k, TODAY); };
 test('dueInfo labels today, tomorrow and overdue dates', function () {

@@ -31,7 +31,14 @@ var T = function (o) {
     checklist: [], order: seq, createdAt: 1, updatedAt: 1, completedAt: null
   }, o);
 };
+// The previous test may have left an editor open; as its page unloads it would save that as a draft,
+// over the data the next test seeds. Close it first.
+function retireOldApp() {
+  var cancel = D && D.querySelector && D.querySelector('dialog[open] #f-cancel');
+  if (cancel) cancel.click();
+}
 function seed(tasks, prefs) {
+  retireOldApp();
   localStorage.setItem(KEY, JSON.stringify({
     version: 1,
     tasks: tasks,
@@ -39,14 +46,15 @@ function seed(tasks, prefs) {
   }));
 }
 function reset() {
+  retireOldApp();
   Object.keys(localStorage).forEach(function (k) { if (k.indexOf(KEY) === 0) localStorage.removeItem(k); });
 }
 function stored() { return JSON.parse(localStorage.getItem(KEY) || '{"tasks":[],"prefs":{}}'); }
 
-async function open() {
+async function open(ns) {
   await new Promise(function (resolve) {
     frame.onload = resolve;
-    frame.src = '../index.html?ns=' + NS + '&r=' + Math.random();
+    frame.src = '../index.html?ns=' + encodeURIComponent(ns || NS) + '&r=' + Math.random();
   });
   W = frame.contentWindow;
   D = frame.contentDocument;
@@ -80,6 +88,19 @@ function drag(dt) {
     el.dispatchEvent(new W.DragEvent(type, Object.assign({ bubbles: true, cancelable: true, dataTransfer: dt }, init || {})));
   };
 }
+/** Another tab writes the board: the app sees a real "storage" event, as it would from a second tab. */
+function fromOtherTab(change) {
+  var data = stored();
+  change(data.tasks);
+  localStorage.setItem(KEY, JSON.stringify(data));
+}
+/** The app goes to the background (another app, tab or the home screen) and comes back. */
+function hide(hidden) {
+  Object.defineProperty(D, 'hidden', { value: hidden, configurable: true });
+  Object.defineProperty(D, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
+  D.dispatchEvent(new W.Event('visibilitychange'));
+}
+var task = function (id) { return stored().tasks.filter(function (t) { return t.id === id; })[0]; };
 function pickFile(text) {
   var input = $('#import-file');
   var dt = new W.DataTransfer();
@@ -230,6 +251,20 @@ test('with an automatic sort, dragging inside a column leaves the manual order a
   assert.ok(toastShown() && $('#toast').textContent.indexOf('Thủ công') >= 0, $('#toast').textContent);
 });
 
+test('with an automatic sort, a card dropped on another column lands on top of it', async function () {
+  seed([T({ id: 'a', title: 'A', status: 'doing', order: 0, priority: 1 }), T({ id: 'b', title: 'B', status: 'doing', order: 1, priority: 1 }),
+    T({ id: 'c', title: 'C', order: 0, priority: 1 })], { sort: 'priority' });
+  await open();
+  var fire = drag(new W.DataTransfer());
+  var zone = $('.cards[data-status="doing"]');
+  fire($('.card[data-id="c"]'), 'dragstart');
+  fire(zone, 'dragover', { clientY: 5000 }); // below the last card
+  fire(zone, 'drop', { clientY: 5000 });
+  var doing = stored().tasks.filter(function (t) { return t.status === 'doing'; })
+    .sort(function (x, y) { return x.order - y.order; }).map(function (t) { return t.id; });
+  assert.deepEqual(doing, ['c', 'a', 'b']);
+});
+
 // ---------- editor ----------
 test('the editor saves title, priority, due date, tags and checklist', async function () {
   seed([T({ id: 'a', title: 'Báo cáo' })]);
@@ -348,6 +383,152 @@ test('opening and closing the editor without changes saves nothing', async funct
   await sleep(60);
   assert.equal(stored().tasks[0].updatedAt, 5, 'not touched');
   assert.ok(!toastShown(), 'no toast');
+});
+
+test('Esc saves at once, without waiting for the dialog\'s later close event', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'ngay');
+  $('#task-dialog').requestClose(); // "cancel" now; Chrome sends "close" only on a later frame
+  assert.equal(stored().tasks[0].notes, 'ngay');
+});
+
+test('a late close event from an earlier editor leaves the editor open now alone', async function () {
+  seed([T({ id: 'a', title: 'A' }), T({ id: 'b', title: 'B' })]);
+  await open();
+  var dlg = $('#task-dialog');
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'bỏ đi');
+  $('#f-cancel').click();
+  $('.card[data-id="b"]').click();
+  typeInto($('#f-notes'), 'đang gõ');
+  dlg.dispatchEvent(new W.Event('close')); // the first editor's close event, arriving late
+  assert.ok(dlg.open, 'still open');
+  assert.equal(task('a').notes, '', 'the discarded edit stays discarded');
+  assert.equal(task('b').notes, '', 'nothing saved yet for the open editor');
+});
+
+test('closing an editor that only looked keeps what another tab changed meanwhile', async function () {
+  seed([T({ id: 'a', title: 'A', updatedAt: 5, checklist: [{ id: 'c1', text: 'Bước', done: false }] })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  fromOtherTab(function (tasks) {
+    Object.assign(tasks[0], { status: 'done', completedAt: 50, updatedAt: 50 });
+    tasks[0].checklist[0].done = true;
+  });
+  await waitFor(function () { return cardsIn('done').length === 1; }, 'the other tab\'s change on screen');
+  $('#task-dialog').requestClose();
+  await sleep(30);
+  var t = task('a');
+  assert.equal(t.status, 'done');
+  assert.equal(t.checklist[0].done, true);
+  assert.equal(t.updatedAt, 50, 'not written at all');
+  assert.ok(!toastShown(), 'nothing to report');
+});
+
+test('saving writes only the fields changed in the editor over another tab\'s changes', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'ghi chú tab 1');
+  fromOtherTab(function (tasks) { Object.assign(tasks[0], { status: 'doing', title: 'A (tab 2)', updatedAt: 50 }); });
+  await waitFor(function () { return cardsIn('doing').length === 1; }, 'the other tab\'s change on screen');
+  $('#task-form').requestSubmit();
+  var t = task('a');
+  assert.equal(t.notes, 'ghi chú tab 1');
+  assert.equal(t.status, 'doing');
+  assert.equal(t.title, 'A (tab 2)');
+});
+
+test('if another tab deletes the task being edited, the edits can be brought back', async function () {
+  seed([T({ id: 'a', title: 'A' }), T({ id: 'b', title: 'B' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'đừng mất');
+  fromOtherTab(function (tasks) { tasks.splice(0, 1); });
+  await waitFor(function () { return !$('.card[data-id="a"]'); }, 'the deletion on screen');
+  $('#task-dialog [data-close]').click();
+  assert.ok(toastShown() && /xóa/.test($('#toast').textContent), $('#toast').textContent);
+  $('#toast .toast-undo').click();
+  assert.equal(task('a') && task('a').notes, 'đừng mất');
+});
+
+test('kept changes can still be undone after other cards moved around the task', async function () {
+  seed([T({ id: 'a', title: 'A', status: 'doing', order: 0 }), T({ id: 'b', title: 'B', order: 0 })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A sửa');
+  $('#task-dialog [data-close]').click();
+  $('.card[data-id="b"] [data-act="start"]').click(); // B lands on top of Đang làm, so A is renumbered
+  $('#toast .toast-undo').click();
+  assert.equal(task('a').title, 'A');
+});
+
+test('when another tab removes the card that had focus from a click, the page does not jump', async function () {
+  var many = [];
+  for (var i = 0; i < 40; i++) many.push(T({ id: 'm' + i, title: 'Việc ' + i, order: i }));
+  seed(many);
+  await open();
+  $('.card[data-id="m39"]').focus({ preventScroll: true }); // far down the page, out of view
+  var y = W.scrollY;
+  fromOtherTab(function (tasks) { tasks.pop(); });
+  await waitFor(function () { return !$('.card[data-id="m39"]'); }, 'redrawn');
+  assert.equal(focusedId(), 'm38', 'focus moved to the neighbour');
+  assert.equal(W.scrollY, y, 'the page stayed where it was');
+});
+
+test('kept changes are not undone over a newer change to the same task', async function () {
+  seed([T({ id: 'a', title: 'Gốc' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'Đã sửa');
+  $('#task-dialog [data-close]').click();
+  $('.card[data-id="a"] .card-check').click(); // ticked right after: a newer change
+  $('#toast .toast-undo').click();
+  assert.equal(task('a').title, 'Đã sửa');
+  assert.equal(task('a').status, 'done');
+  assert.ok(/sửa tiếp/.test($('#toast').textContent), $('#toast').textContent);
+});
+
+test('after the editor closes, focus is back on the card even if the board was redrawn', async function () {
+  seed([T({ id: 'a', title: 'A' }), T({ id: 'b', title: 'B' })]);
+  await open();
+  $('.card[data-id="a"]').focus();
+  key($('.card[data-id="a"]'), 'Enter');
+  fromOtherTab(function (tasks) { Object.assign(tasks[1], { title: 'B mới', updatedAt: 9 }); });
+  await waitFor(function () { return $('.card[data-id="b"] .card-title').textContent === 'B mới'; }, 'redrawn');
+  $('#task-dialog').requestClose();
+  await waitFor(function () { return focusedId() === 'a'; }, 'focus on the card after Esc', 1000);
+  key($('.card[data-id="a"]'), 'Enter');
+  fromOtherTab(function (tasks) { Object.assign(tasks[1], { title: 'B mới nữa', updatedAt: 10 }); });
+  await waitFor(function () { return $('.card[data-id="b"] .card-title').textContent === 'B mới nữa'; }, 'redrawn again');
+  $('#f-cancel').click();
+  await waitFor(function () { return focusedId() === 'a'; }, 'focus on the card after Hủy', 1000);
+});
+
+test('edits are saved when the app goes to the background; Hủy still takes them back', async function () {
+  seed([T({ id: 'a', title: 'A', notes: 'cũ' })]);
+  await open();
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-notes'), 'mới');
+  hide(true);
+  assert.equal(task('a').notes, 'mới', 'saved while in the background');
+  assert.ok($('#task-dialog').open, 'the editor stays open');
+  hide(false);
+  $('#f-cancel').click();
+  assert.equal(task('a').notes, 'cũ', 'Hủy takes the saved draft back');
+  $('.card[data-id="a"]').click();
+  typeInto($('#f-title'), 'A2');
+  hide(true);
+  hide(false);
+  typeInto($('#f-title'), 'A'); // changed back after the draft was saved
+  typeInto($('#f-notes'), 'mới');
+  $('#task-dialog').requestClose();
+  assert.equal(task('a').title, 'A', 'the title the editor shows when closed wins over the draft');
+  assert.equal(task('a').notes, 'mới');
+  $('#toast .toast-undo').click();
+  assert.equal(task('a').notes, 'cũ');
 });
 
 // ---------- finding things ----------
@@ -526,6 +707,22 @@ test('"Dọn" removes finished tasks and can be undone', async function () {
   assert.equal(stored().tasks.length, 3);
 });
 
+test('an import undo is not fooled by cards moving, and keeps tasks edited since', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  pickFile(JSON.stringify({ tasks: [{ id: 'n1', title: 'N1', status: 'doing', updatedAt: 1 },
+    { id: 'n2', title: 'N2', updatedAt: 1 }, { id: 'n3', title: 'N3', updatedAt: 1 }] }));
+  await waitFor(function () { return stored().tasks.length === 4; }, 'import saved');
+  $('.card[data-id="a"] [data-act="start"]').click(); // lands on top of Đang làm: N1 is renumbered
+  $('.card[data-id="n3"] .card-check').click(); // N3 is changed after the import
+  $('#toast .toast-undo').focus(); // as a click or the keyboard would
+  $('#toast .toast-undo').click();
+  assert.deepEqual(stored().tasks.map(function (t) { return t.id; }).sort(), ['a', 'n3']);
+  assert.ok(toastShown() && /1 việc/.test($('#toast').textContent), $('#toast').textContent);
+  await sleep(4800);
+  assert.ok(!toastShown(), 'that message goes away on its own: the used undo button holds nothing');
+});
+
 // ---------- keyboard, theme, safety ----------
 test('keyboard: n focuses quick add, / focuses search, Enter opens a focused card', async function () {
   seed([T({ id: 'a', title: 'Phím tắt' })]);
@@ -616,6 +813,54 @@ test('keyboard: Alt+↑/↓ moves a card up and down its column', async function
   assert.deepEqual(saved.map(function (t) { return t.id; }), ['a', 'c', 'b']);
 });
 
+test('Ctrl+Z works from a card checkbox, but in a text field stays the field\'s own undo', async function () {
+  seed([T({ id: 'a', title: 'A', order: 0 }), T({ id: 'b', title: 'B', order: 1 })]);
+  await open();
+  $('.card[data-id="a"]').focus();
+  key($('.card[data-id="a"]'), 'Delete');
+  $('#quick-input').focus();
+  keyWith($('#quick-input'), 'z', { ctrlKey: true });
+  assert.equal(stored().tasks.length, 1, 'not undone from the text field');
+  $('.card[data-id="b"] .card-check').focus();
+  keyWith(D.activeElement, 'z', { ctrlKey: true });
+  assert.equal(stored().tasks.length, 2, 'undone from the checkbox');
+});
+
+test('Esc in quick add clears the text and the error state', async function () {
+  seed([T({ title: 'A' })]);
+  await open();
+  var input = $('#quick-input');
+  input.focus();
+  quickAdd('#chỉ-có-nhãn');
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  key(input, 'Escape');
+  assert.equal(input.value, '');
+  assert.ok(!input.hasAttribute('aria-invalid'), 'error state cleared');
+});
+
+test('the undo message stays while keyboard focus is on it, even after the pointer leaves', async function () {
+  seed([T({ id: 'a', title: 'A' })]);
+  await open();
+  $('.card[data-id="a"]').focus();
+  key($('.card[data-id="a"]'), 'Delete');
+  var box = $('#toast');
+  $('#toast .toast-undo').focus();
+  box.dispatchEvent(new W.MouseEvent('mouseenter'));
+  box.dispatchEvent(new W.MouseEvent('mouseleave'));
+  await sleep(7600);
+  assert.ok(toastShown(), 'still shown');
+  assert.equal(D.activeElement, $('#toast .toast-undo'));
+});
+
+test('a board saved by the first version under its old name opens with its tasks', async function () {
+  reset();
+  localStorage.setItem('qlcv:v1:e2e-Cu', JSON.stringify({ tasks: [{ id: 'o', title: 'Từ bản đầu' }] }));
+  await open('e2e-Cu');
+  assert.deepEqual(titles(cardsIn('todo')), ['Từ bản đầu']);
+  assert.ok(localStorage.getItem('qlcv:v1:e2e-cu'), 'now kept under the new name');
+  assert.ok(localStorage.getItem('qlcv:v1:e2e-Cu'), 'the old copy is left alone');
+});
+
 test('the theme toggle switches between light and dark and remembers it', async function () {
   seed([T({ title: 'A' })], { theme: 'light' });
   await open();
@@ -643,12 +888,25 @@ test('messages go through a live region that is always present', async function 
 
 test('every file the service worker keeps for offline use exists', async function () {
   var src = await (await fetch('../sw.js', { cache: 'no-store' })).text();
-  var list = /SHELL = \[([\s\S]*?)\]/.exec(src)[1].match(/'[^']+'/g).map(function (s) { return s.slice(1, -1); });
-  assert.ok(list.length >= 8, 'found the list: ' + list.join(' '));
-  for (var i = 0; i < list.length; i++) {
-    var res = await fetch('../' + list[i], { cache: 'no-store' });
-    assert.ok(res.ok, list[i] + ' → ' + res.status);
+  var list = function (name) {
+    return new RegExp(name + ' = \\[([\\s\\S]*?)\\]').exec(src)[1].match(/'[^']+'/g).map(function (x) { return x.slice(1, -1); });
+  };
+  var files = list('FILES').concat(list('VERSIONED'));
+  assert.ok(files.length >= 8, 'found the lists: ' + files.join(' '));
+  for (var i = 0; i < files.length; i++) {
+    var res = await fetch('../' + files[i], { cache: 'no-store' });
+    assert.ok(res.ok, files[i] + ' → ' + res.status);
   }
+});
+
+test('the page asks for this version of its files, the ones the service worker keeps', async function () {
+  var sw = await (await fetch('../sw.js', { cache: 'no-store' })).text();
+  var html = await (await fetch('../index.html', { cache: 'no-store' })).text();
+  var version = /const VERSION = '([^']+)'/.exec(sw)[1];
+  var versioned = /VERSIONED = \[([\s\S]*?)\]/.exec(sw)[1].match(/'[^']+'/g).map(function (x) { return x.slice(3, -1); }).sort();
+  var refs = html.match(/(?:src|href)="assets\/[\w.-]+\.(?:css|js)[^"]*"/g).map(function (x) { return x.replace(/^\w+="|"$/g, ''); });
+  assert.deepEqual(refs.map(function (r) { return r.split('?')[0]; }).sort(), versioned);
+  refs.forEach(function (r) { assert.equal(r.split('?v=')[1], version, r); });
 });
 
 test('task titles are shown as text, never run as HTML', async function () {

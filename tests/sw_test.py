@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Service worker test: once opened, the app still starts when the network is down, failing or very
-slow, and a new version shows up as soon as the network answers.
+slow; a new version shows up as soon as the network answers; and a page never mixes files from two
+deploys, even on a slow link right after a deploy.
 
 Drives headless Chrome over the DevTools pipe and serves the repo from a small local server whose
-behaviour each step switches. Standard library only. Usually run through tests/run.sh.
+behaviour each step switches. Like GitHub Pages it ignores query strings and lets browsers cache files
+for 10 minutes. "Deploy 2" is simulated: every file gets a version mark and the ?v= stamp changes.
+Standard library only. Usually run through tests/run.sh.
 """
 import http.server
 import json
 import mimetypes
 import os
-import socket
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,10 +22,33 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROME = os.environ.get("CHROME") or "google-chrome"
-MODE = {"now": "normal"}  # normal | down | error | slow | v2
+# net: normal | down (hang up) | error (503) | gone (404) | slow (every answer takes SLOW_SECONDS)
+STATE = {"net": "normal", "deploy": 1, "slow_core": 0}
 SLOW_SECONDS = 12
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
+_m = re.search(rb"const VERSION = '([^']+)'", open(os.path.join(ROOT, "sw.js"), "rb").read())
+STAMP = _m.group(1) if _m else None  # the ?v= of the files in the repo
+
+
+def with_deploy_marks(path, body, n):
+    """Mark every file with the deploy it comes from; deploy 2 also gets a new ?v= stamp."""
+    mark = str(n).encode()
+    new_stamp = STAMP + b"-" + mark if STAMP and n > 1 else STAMP
+    if path.endswith("index.html"):
+        body = body.replace(b"</head>", b'<meta name="x-version" content="' + mark + b'"></head>', 1)
+        if STAMP and n > 1:
+            body = body.replace(b"?v=" + STAMP + b'"', b"?v=" + new_stamp + b'"')
+    elif path.endswith("/sw.js"):
+        if STAMP and n > 1:
+            body = body.replace(b"const VERSION = '" + STAMP + b"'", b"const VERSION = '" + new_stamp + b"'")
+        body += b"\n// deploy " + mark + b"\n"
+    elif path.endswith(".js") and "/assets/" in path:
+        name = os.path.basename(path)[:-3].encode()
+        body += b"\n;window.__v_" + name + b" = '" + mark + b"';\n"
+    elif path.endswith(".css"):
+        body += b'\n:root { --x-version: "' + mark + b'"; }\n'
+    return body
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -32,19 +58,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        mode = MODE["now"]
-        if mode == "down":  # hang up without an answer: a network error for the browser
+        net = STATE["net"]
+        if net == "down":  # hang up without an answer: a network error for the browser
             self.close_connection = True
             return
-        if mode == "error":
-            self.send_response(503)
+        if net in ("error", "gone"):
+            self.send_response(503 if net == "error" else 404)
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
-            self.wfile.write(b"Service Unavailable")
+            self.wfile.write(b"Service Unavailable" if net == "error" else b"Not Found")
             return
-        if mode == "slow":
+        if net == "slow":
             time.sleep(SLOW_SECONDS)
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if path.endswith("/core.js") and STATE["slow_core"]:
+            time.sleep(STATE["slow_core"])
         if path.endswith("/"):
             path += "index.html"
         full = os.path.realpath(os.path.join(ROOT, path.lstrip("/")))
@@ -53,12 +81,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         with open(full, "rb") as f:
-            body = f.read()
-        if mode == "v2" and full.endswith("index.html"):
-            body = body.replace(b"</head>", b'<meta name="x-version" content="2"></head>', 1)
+            body = with_deploy_marks(path, f.read(), STATE["deploy"])
         self.send_response(200)
         self.send_header("Content-Type", mimetypes.guess_type(full)[0] or "application/octet-stream")
-        self.send_header("Cache-Control", "no-store")  # only the service worker may keep copies
+        self.send_header("Cache-Control", "max-age=600")  # what GitHub Pages sends
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         try:
@@ -135,7 +161,7 @@ def main():
 
     def check(name, ok, detail=""):
         results.append(ok)
-        print(("ok   " if ok else "FAIL ") + name + ("" if ok else "\n       " + detail))
+        print(("ok   " if ok else "FAIL ") + name + ("" if ok else "\n       " + str(detail)))
 
     with tempfile.TemporaryDirectory(prefix="sw-test-") as profile:
         chrome = Chrome(profile)
@@ -144,9 +170,9 @@ def main():
             s = chrome.send("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
             chrome.send("Runtime.enable", session=s)
 
-            def js(expr):
+            def js(expr, timeout=60):
                 r = chrome.send("Runtime.evaluate", {"expression": expr, "awaitPromise": True,
-                                                     "returnByValue": True}, session=s)
+                                                     "returnByValue": True}, session=s, timeout=timeout)
                 return None if "exceptionDetails" in r else r["result"].get("value")
 
             def visit(path, limit=30):
@@ -159,6 +185,25 @@ def main():
                     time.sleep(0.1)
                 return None
 
+            # Which deploy each part of the page came from: the page, its three scripts and its styles.
+            versions = ("[(document.querySelector('meta[name=\"x-version\"]') || {}).content, window.__v_core,"
+                        " window.__v_theme, window.__v_app, getComputedStyle(document.documentElement)"
+                        ".getPropertyValue('--x-version').trim().replace(/\"/g, '')].join()")
+
+            def settled():
+                """Let the browser look for a new service worker and wait until it has taken over."""
+                return js("""(async () => {
+                  const reg = await navigator.serviceWorker.getRegistration();
+                  try { await reg.update(); } catch (e) { /* offline */ }
+                  const w = reg.installing || reg.waiting;
+                  if (w) await new Promise((done) => {
+                    const check = () => { if (w.state === 'activated' || w.state === 'redundant') done(); };
+                    w.addEventListener('statechange', check);
+                    check();
+                  });
+                  return (await caches.keys()).join();
+                })()""", timeout=90)
+
             check("the app opens online", visit("/index.html?ns=sw-test") is not None)
             controlled = False
             for _ in range(50):
@@ -167,34 +212,54 @@ def main():
                     break
                 time.sleep(0.2)
             check("the service worker takes control", controlled)
-            visit("/?ns=sw-test")  # a second visit through the worker fills the cache for "/"
+            settled()
+            visit("/?ns=sw-test")
             js("const i = document.querySelector('#quick-input'); i.value = 'Việc ngoại tuyến';"
                "document.querySelector('#quick-add').requestSubmit(); true")
 
-            MODE["now"] = "down"
+            STATE["net"] = "down"
             t = visit("/?ns=sw-test")
             check("no connection: the app still opens", t is not None)
             cards = js("Array.from(document.querySelectorAll('.card-title'), (e) => e.textContent).join()")
             check("no connection: the tasks are still there", cards == "Việc ngoại tuyến", repr(cards))
+            v = js(versions)
+            check("no connection: every file is from the same deploy", v == "1,1,1,1,1", v)
 
-            MODE["now"] = "error"
+            STATE["net"] = "error"
             t = visit("/index.html?ns=sw-test")
-            check("server error (503): the cached app opens instead", t is not None and
-                  js("!!document.querySelector('#quick-input')"))
+            check("server error (503): the cached app opens instead", t is not None)
 
-            MODE["now"] = "slow"
+            STATE["net"] = "gone"
+            t = visit("/?ns=sw-test")
+            check("page gone (404): the cached app still opens, so the data can be exported", t is not None)
+
+            STATE["net"] = "slow"
             t = visit("/?ns=sw-test", limit=SLOW_SECONDS + 10)
             check("very slow network: the cached app opens within ~5 seconds", t is not None and t < 7.5,
                   "took %s s" % (None if t is None else round(t, 1)))
 
-            MODE["now"] = "normal"
-            time.sleep(11)  # let the worker go back to network-first
-            MODE["now"] = "v2"
-            visit("/?ns=sw-test")
-            check("a new version shows up on the next visit",
-                  js("!!document.querySelector('meta[name=\"x-version\"]')"))
+            STATE["net"] = "normal"
+            time.sleep(SLOW_SECONDS - 4)  # let the slow answers above finish
+            STATE["deploy"] = 2
+            STATE["slow_core"] = 6
+            t = visit("/?ns=sw-test", limit=40)
+            v = js(versions)
+            check("right after a deploy, on a slow link, the page starts with files of one deploy",
+                  t is not None and v in ("1,1,1,1,1", "2,2,2,2,2"), "took %s s, versions %s" % (t, v))
+            STATE["slow_core"] = 0
+
+            caches_now = settled()
+            t = visit("/?ns=sw-test")
+            v = js(versions)
+            check("the new version shows up", t is not None and v == "2,2,2,2,2", "versions %s, caches %s" % (v, caches_now))
+
+            STATE["net"] = "down"
+            t = visit("/?ns=sw-test")
+            v = js(versions)
+            check("offline after the update: the new version, whole", t is not None and v == "2,2,2,2,2",
+                  "took %s s, versions %s" % (t, v))
         finally:
-            MODE["now"] = "normal"
+            STATE["net"] = "normal"
             chrome.close()
             server.shutdown()
 

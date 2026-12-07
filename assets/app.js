@@ -11,6 +11,8 @@
   // ?ns=ten lets one browser keep several separate boards (and keeps tests away from real data).
   const NS = C.boardName(location.search);
   const KEY = C.storageKey(location.search);
+  // The first version kept a board such as ?ns=Nhà under another key. (An older core.js has no legacyKey.)
+  const LEGACY_KEY = typeof C.legacyKey === 'function' ? C.legacyKey(location.search) : null;
   const DONE_LIMIT = 20;
   const WIP_LIMIT = 3;
   const PRIO_LABEL = ['không', 'thấp', 'trung bình', 'cao'];
@@ -43,7 +45,7 @@
   let state = { tasks: [], prefs: C.defaultPrefs() };
   const ui = {
     filter: 'all', tag: null, query: '', showAllDone: false, showDoneGroup: false,
-    editingId: null, draftChecklist: [], dragId: null, lastToday: C.todayKey()
+    draftChecklist: [], dragId: null, lastToday: C.todayKey()
   };
   const SORT_HINT = 'Đang sắp xếp tự động. Chọn “Thủ công (kéo thả)” ở mục Sắp xếp để tự xếp thứ tự.';
 
@@ -56,14 +58,23 @@
   });
   const shorten = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
   const findTask = (id) => state.tasks.find((t) => t.id === id);
+  // Every change gets a later time than the one before, even within one millisecond: undo compares these
+  // times to tell whether a task was changed again since.
+  let lastClock = 0;
+  const clock = () => (lastClock = Math.max(Date.now(), lastClock + 1));
   // The card in the view on screen (the other view may still hold an old, hidden copy).
   const cardEl = (id) => $('.card[data-id="' + CSS.escape(id) + '"]', $(state.prefs.view === 'list' ? '#list' : '#board'));
 
   // ---------- storage ----------
   function load() {
     let raw = null;
+    let moved = false;
     try {
       raw = localStorage.getItem(KEY);
+      if (raw == null && LEGACY_KEY) {
+        raw = localStorage.getItem(LEGACY_KEY);
+        moved = raw != null;
+      }
     } catch (e) {
       return 'Trình duyệt đang chặn bộ nhớ (localStorage), việc sẽ không được lưu lại.';
     }
@@ -75,6 +86,7 @@
       save();
       return 'Dữ liệu đã lưu bị hỏng nên đã được cất riêng một bản. Bắt đầu với bảng trống.';
     }
+    if (moved) save(); // from now on under the new name; the old copy stays where it was
     return null;
   }
 
@@ -167,11 +179,26 @@
     return around($$('.card', scope || $('#main'))).concat(around($$('#main .card')));
   }
 
-  function focusFirstCard(ids) {
+  /** Keyboard focus the user is looking at: after a redraw it is kept in view. Anything else never scrolls. */
+  const isWatchedFocus = (el) => {
+    let keyboard = true; // a browser without :focus-visible
+    try {
+      keyboard = el.matches(':focus-visible');
+    } catch (e) { /* keep true */ }
+    const r = el.getBoundingClientRect();
+    return keyboard && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
+  };
+  /** Focus without jumping the page; watched keyboard focus (`visible`) is brought back into view if it moved out. */
+  function focusQuietly(el, visible) {
+    el.focus({ preventScroll: true });
+    if (visible && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function focusFirstCard(ids, visible) {
     for (const id of ids) {
       const el = cardEl(id);
       if (isShown(el)) {
-        el.focus();
+        focusQuietly(el, visible);
         return true;
       }
     }
@@ -183,8 +210,9 @@
     const active = document.activeElement;
     if (!active || !active.closest) return null;
     const card = active.closest('.card');
-    if (card) return { id: card.dataset.id, check: active.classList.contains('card-check'), near: neighbourIds(card) };
-    if (active.classList.contains('tag-chip')) return { tag: active.dataset.tag };
+    const visible = isWatchedFocus(active);
+    if (card) return { id: card.dataset.id, check: active.classList.contains('card-check'), near: neighbourIds(card), visible };
+    if (active.classList.contains('tag-chip')) return { tag: active.dataset.tag, visible };
     return null;
   }
 
@@ -192,12 +220,12 @@
     if (!f) return;
     if (f.tag != null) {
       const chip = $('.tag-chip[data-tag="' + CSS.escape(f.tag) + '"]');
-      if (chip) chip.focus({ preventScroll: true });
+      if (chip) focusQuietly(chip, f.visible);
       return;
     }
     const el = cardEl(f.id);
-    if (isShown(el)) (f.check ? el.querySelector('.card-check') : el).focus({ preventScroll: true });
-    else focusFirstCard(f.near);
+    if (isShown(el)) focusQuietly(f.check ? el.querySelector('.card-check') : el, f.visible);
+    else focusFirstCard(f.near, f.visible);
   }
 
   function render() {
@@ -356,7 +384,7 @@
   function setStatus(id, status) {
     const t = findTask(id);
     if (!t || t.status === status) return;
-    const now = Date.now();
+    const now = clock();
     if (status === 'done') setTasks(state.tasks.map((x) => (x.id === id ? C.withStatus(x, 'done', now) : x)));
     else setTasks(C.moveTask(state.tasks, id, status, firstIdIn(status, id), now));
   }
@@ -376,7 +404,7 @@
     if (add.due) p.due = add.due;
     if (add.priority) p.priority = add.priority;
     if (add.tag) p.tags.push(add.tag);
-    const task = C.createTask(Object.assign({}, p, { status: 'todo', order: C.topOrder(state.tasks, 'todo') }), Date.now());
+    const task = C.createTask(Object.assign({}, p, { status: 'todo', order: C.topOrder(state.tasks, 'todo') }), clock());
     setTasks(state.tasks.concat(task));
     input.value = '';
     renderPreview();
@@ -482,16 +510,23 @@
     }
     const before = new Map(state.tasks.map((t) => [t.id, t]));
     const r = C.mergeTasks(state.tasks, incoming);
-    const fromFile = new Map(r.tasks.filter((t) => before.get(t.id) !== t).map((t) => [t.id, t]));
+    // What the file brought in: id → the version it wrote. Moving cards around keeps a version; an edit,
+    // here or in another tab, makes a new one.
+    const fromFile = new Map(r.tasks.filter((t) => before.get(t.id) !== t).map((t) => [t.id, t.updatedAt]));
     setTasks(r.tasks);
     toast('Đã nhập: ' + r.added + ' việc mới, ' + r.updated + ' việc được cập nhật.', fromFile.size ? () => {
       // Take back what the file brought in, except tasks edited again since.
+      let kept = 0;
       const next = [];
       state.tasks.forEach((t) => {
-        if (fromFile.get(t.id) !== t) next.push(t);
-        else if (before.has(t.id)) next.push(before.get(t.id));
+        if (!fromFile.has(t.id)) next.push(t);
+        else if (fromFile.get(t.id) !== t.updatedAt) {
+          next.push(t);
+          kept++;
+        } else if (before.has(t.id)) next.push(before.get(t.id));
       });
       setTasks(next);
+      if (kept) toast('Đã hoàn tác phần nhập, trừ ' + kept + ' việc đã được sửa sau khi nhập.');
     } : null);
   }
 
@@ -508,6 +543,10 @@
   // ---------- toast ----------
   let toastTimer = 0;
   let undoAction = null; // what the "Hoàn tác" button (or Ctrl+Z) of the visible toast does
+  let pointerOnToast = false;
+  // The pointer or keyboard focus on the toast keeps it on screen. (Focus is read, not tracked: focus moved
+  // into a page without system focus sends no events, and leaving the window keeps focus on the button.)
+  const toastHeld = () => pointerOnToast || $('#toast').contains(document.activeElement);
   function toast(message, undo) {
     const el = $('#toast');
     el.querySelector('.toast-msg').textContent = message;
@@ -521,7 +560,8 @@
   }
   function armToastTimer() {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, undoAction ? 7000 : 4500);
+    if (toastHeld()) return;
+    toastTimer = setTimeout(() => { if (!toastHeld()) hideToast(); }, undoAction ? 7000 : 4500);
   }
   // Hiding only fades the toast out: it is a live region and must stay in the page for screen
   // readers to hear the next message. Its text is cleared once the fade is over.
@@ -586,8 +626,6 @@
   function openEditor(id) {
     const t = findTask(id);
     if (!t) return;
-    ui.editingId = id;
-    editorExit = null;
     ui.draftChecklist = t.checklist.map((c) => Object.assign({}, c));
     const title = $('#f-title');
     title.value = t.title;
@@ -601,23 +639,31 @@
     renderChecklist();
     $('#f-meta').textContent = (t.createdAt > 1e12 ? 'Tạo lúc ' + fmtTime(t.createdAt) : '') +
       (t.completedAt > 1e12 ? ' · Hoàn thành lúc ' + fmtTime(t.completedAt) : '');
+    // Closing compares the form with what it showed now, not with the task: another tab may change the
+    // task meanwhile, and only what was edited here is written over it.
+    editor = { id, original: t, base: editorValues(), drafted: [], draftAt: 0, exit: null };
     dlg.showModal();
     title.focus();
   }
 
-  // How the editor was closed: 'save', 'discard' (Hủy), 'delete' or 'kept'. ✕, Esc, the Android back
-  // gesture and a click outside all keep what was typed ('kept'), like a notes app does.
-  let editorExit = null;
+  // The open editor: its task's id, the task as it was when opened (for undo), what the form showed then,
+  // the fields already saved as a draft and when, and how it was closed: 'save', 'discard' (Hủy), 'delete'
+  // or 'kept' (✕, Esc, the Android back gesture and a click outside keep what was typed, like a notes app).
+  let editor = null;
+  const FIELDS = ['title', 'status', 'priority', 'due', 'tags', 'notes', 'checklist'];
+
   function closeEditor(how) {
-    if (!dlg.open) return;
-    editorExit = how;
+    if (!dlg.open || !editor) return;
+    editor.exit = how;
     dlg.close();
+    returnFocus(editor.id);
   }
-  function dismissEditor() {
-    if (!dlg.open) return;
-    const id = ui.editingId;
-    closeEditor('kept');
-    keepEditorChanges(id);
+  /** The dialog gives focus back to the card it was opened from, unless the board was redrawn meanwhile. */
+  function returnFocus(id) {
+    const active = document.activeElement;
+    if (active && active !== document.body && !dlg.contains(active)) return;
+    const el = cardEl(id);
+    if (isShown(el)) el.focus({ preventScroll: true });
   }
 
   function addChecklistItem(input) {
@@ -628,18 +674,18 @@
     renderChecklist();
   }
 
-  /** What the editor says the task should be. Call once per save: a pending step gets a new id. */
-  function editorValues(t) {
+  /** What the editor says the task should be. A step typed but not yet added with Enter gets a new id each call. */
+  function editorValues() {
     const form = $('#task-form');
     const checklist = ui.draftChecklist
       .map((c) => ({ id: c.id, text: c.text.trim(), done: !!c.done }))
       .filter((c) => c.text);
-    const pending = $('#f-check-new').value.trim(); // typed but not yet confirmed with Enter
+    const pending = $('#f-check-new').value.trim();
     if (pending) checklist.push({ id: C.uid(), text: pending, done: false });
     const due = $('#f-due').value;
     return {
       title: $('#f-title').value.trim(),
-      status: form.elements.status.value || t.status,
+      status: form.elements.status.value || 'todo',
       priority: Number(form.elements.priority.value) || 0,
       due: C.isValidKey(due) ? due : null,
       tags: C.parseTagInput($('#f-tags').value),
@@ -648,37 +694,55 @@
     };
   }
 
-  function editorChanged(t, v) {
-    const sameSteps = v.checklist.length === t.checklist.length && v.checklist.every((c, i) =>
-      c.id === t.checklist[i].id && c.text === t.checklist[i].text && c.done === !!t.checklist[i].done);
-    return v.title !== t.title || v.status !== t.status || v.priority !== t.priority || v.due !== t.due ||
-      v.notes !== t.notes.replace(/\r\n?/g, '\n') || v.tags.join('\n') !== t.tags.join('\n') || !sameSteps;
-  }
+  const sameField = (f, a, b) => {
+    if (f === 'tags') return a.join('\n') === b.join('\n');
+    if (f === 'checklist') {
+      return a.length === b.length && a.every((c, i) => c.id === b[i].id && c.text === b[i].text && c.done === b[i].done);
+    }
+    return a === b;
+  };
+  /** Fields changed in the form since it opened, plus any saved as a draft (even if changed back since). */
+  const editedFields = (ed, v) => FIELDS.filter((f) => ed.drafted.indexOf(f) >= 0 || !sameField(f, v[f], ed.base[f]));
+  const pickFields = (v, fields) => {
+    const out = {};
+    fields.forEach((f) => { out[f] = v[f]; });
+    return out;
+  };
 
-  /** Write the editor's values into the task; returns the stored task. */
-  function commitEditor(t, v) {
-    const now = Date.now();
-    const next = Object.assign({}, t, {
-      title: v.title, priority: v.priority, due: v.due, tags: v.tags, notes: v.notes, checklist: v.checklist,
-      updatedAt: now
-    });
-    let tasks = state.tasks.map((x) => (x.id === t.id ? next : x));
-    if (v.status !== t.status) {
-      tasks = v.status === 'done'
-        ? tasks.map((x) => (x.id === t.id ? C.withStatus(x, 'done', now) : x))
-        : C.moveTask(tasks, t.id, v.status, firstIdIn(v.status, t.id), now);
+  /** Write these fields of `values` into the task as one change; returns the stored task, or null if it is gone.
+      With `restore` (undo), a status comes back with its old place in the column. */
+  function writeFields(id, values, fields, restore) {
+    const cur = findTask(id);
+    if (!cur || !fields.length) return cur || null;
+    const now = clock();
+    const patch = Object.assign(pickFields(values, fields.filter((f) => f !== 'status')), { updatedAt: now });
+    const moving = fields.indexOf('status') >= 0 && values.status !== cur.status;
+    if (moving && restore) Object.assign(patch, { status: values.status, order: values.order, completedAt: values.completedAt });
+    let tasks = state.tasks.map((x) => (x.id === id ? Object.assign({}, x, patch) : x));
+    if (moving && !restore) {
+      tasks = values.status === 'done'
+        ? tasks.map((x) => (x.id === id ? C.withStatus(x, 'done', now) : x))
+        : C.moveTask(tasks, id, values.status, firstIdIn(values.status, id), now);
     }
     setTasks(tasks);
-    return findTask(t.id);
+    return findTask(id);
+  }
+
+  /** The task was deleted (in another tab) while it was being edited: offer it back, with the edits. */
+  function offerDeletedBack(ed, v, fields) {
+    const now = clock();
+    let back = Object.assign({}, ed.original, pickFields(v, fields.filter((f) => f !== 'status')), { updatedAt: now });
+    if (fields.indexOf('status') >= 0) back = C.withStatus(back, v.status, now);
+    toast('Việc này đã bị xóa ở tab khác nên thay đổi chưa được lưu. Bấm Hoàn tác để lấy lại.', () => {
+      if (!findTask(back.id)) setTasks(state.tasks.concat(back));
+      focusIfLost(back.id);
+    });
   }
 
   function saveEditor() {
-    const t = findTask(ui.editingId);
-    if (!t) {
-      closeEditor('discard');
-      return;
-    }
-    const v = editorValues(t);
+    if (!dlg.open || !editor) return;
+    const ed = editor;
+    const v = editorValues();
     if (!v.title) {
       const titleInput = $('#f-title');
       titleInput.setAttribute('aria-invalid', 'true');
@@ -686,27 +750,60 @@
       return;
     }
     closeEditor('save');
-    if (editorChanged(t, v)) commitEditor(t, v);
-    const el = cardEl(t.id);
-    if (isShown(el)) el.focus({ preventScroll: true });
+    const fields = editedFields(ed, v);
+    if (fields.length && !writeFields(ed.id, v, fields)) offerDeletedBack(ed, v, fields);
   }
 
-  /** ✕, Esc, the back gesture or a click outside: keep the changes (an empty title keeps the old one). */
-  function keepEditorChanges(id) {
-    const t = findTask(id);
-    if (!t) return;
-    const v = editorValues(t);
-    if (!v.title) v.title = t.title;
-    if (!editorChanged(t, v)) return;
-    const saved = commitEditor(t, v);
+  /** ✕, Esc, the back gesture or a click outside: keep the changes (an emptied title keeps the old one). */
+  function dismissEditor() {
+    if (!dlg.open || !editor) return;
+    const ed = editor;
+    const v = editorValues();
+    closeEditor('kept');
+    keepEdits(ed, v);
+  }
+  function keepEdits(ed, v) {
+    if (!v.title) v.title = ed.base.title;
+    const fields = editedFields(ed, v);
+    if (!fields.length) return;
+    const saved = writeFields(ed.id, v, fields);
+    if (!saved) {
+      offerDeletedBack(ed, v, fields);
+      return;
+    }
     toast('Đã lưu thay đổi.', () => {
-      if (findTask(id) !== saved) {
+      const cur = findTask(ed.id);
+      if (!cur || cur.updatedAt !== saved.updatedAt) {
         toast('Việc này vừa được sửa tiếp nên không hoàn tác được.');
         return;
       }
-      setTasks(state.tasks.map((x) => (x.id === id ? Object.assign({}, t, { updatedAt: Date.now() }) : x)));
-      focusIfLost(id);
+      writeFields(ed.id, ed.original, fields, true);
+      focusIfLost(ed.id);
     });
+  }
+
+  /** Hủy: close without the changes, taking back a draft saved while the app was in the background. */
+  function discardEditor() {
+    if (!dlg.open || !editor) return;
+    const ed = editor;
+    closeEditor('discard');
+    if (!ed.drafted.length) return;
+    const cur = findTask(ed.id);
+    if (cur && cur.updatedAt === ed.draftAt) writeFields(ed.id, ed.original, ed.drafted, true);
+    else if (cur) toast('Việc này vừa được sửa ở tab khác nên phần đã tự lưu được giữ lại.');
+  }
+
+  /** The app goes to the background, where the phone may close it: save what the open editor holds. */
+  function saveDraft() {
+    if (!dlg.open || !editor) return;
+    const ed = editor;
+    const v = editorValues();
+    if (!v.title) v.title = ed.base.title;
+    const fields = editedFields(ed, v);
+    const saved = fields.length ? writeFields(ed.id, v, fields) : null;
+    if (!saved) return;
+    ed.drafted = fields;
+    ed.draftAt = saved.updatedAt;
   }
 
   // ---------- drag & drop (desktop) ----------
@@ -780,7 +877,7 @@
       }
       // Under an automatic sort the drop position means nothing: land on top, as the ▶ button does.
       const beforeId = manual ? (before ? before.dataset.id : null) : firstIdIn(status, id);
-      setTasks(C.moveTask(state.tasks, id, status, beforeId, Date.now()));
+      setTasks(C.moveTask(state.tasks, id, status, beforeId, clock()));
     });
     board.addEventListener('dragend', endDrag);
   }
@@ -819,10 +916,13 @@
     const j = cards.indexOf(card) + step;
     if (j < 0 || j >= cards.length) return;
     const before = step < 0 ? cards[j] : cards[j + 1];
-    setTasks(C.moveTask(state.tasks, t.id, t.status, before ? before.dataset.id : null, Date.now()));
+    setTasks(C.moveTask(state.tasks, t.id, t.status, before ? before.dataset.id : null, clock()));
   }
 
-  const isTyping = (el) => !!(el && el.closest && el.closest('input, textarea, select, [contenteditable="true"]'));
+  // In a text field, letters and Ctrl+Z belong to the field. A checkbox, radio or button is not typing.
+  const NOT_TEXT = /^(checkbox|radio|button|submit|reset|file|range|color|image)$/;
+  const isTyping = (el) => !!el && ((el.tagName === 'INPUT' && !NOT_TEXT.test(el.type)) ||
+    el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || !!el.isContentEditable);
 
   function onCardKey(e, card) {
     const id = card.dataset.id;
@@ -881,6 +981,7 @@
           render();
         } else if (el.id === 'quick-input') {
           el.value = '';
+          el.removeAttribute('aria-invalid');
           renderPreview();
         }
         el.blur();
@@ -1011,9 +1112,9 @@
         $('#f-check-new').focus();
       }
     });
-    $('#f-cancel').addEventListener('click', () => closeEditor('discard'));
+    $('#f-cancel').addEventListener('click', discardEditor);
     $('#f-delete').addEventListener('click', () => {
-      const t = findTask(ui.editingId);
+      const t = editor && findTask(editor.id);
       closeEditor('delete');
       if (t) removeTasks([t.id], 'Đã xóa “' + shorten(t.title, 40) + '”.');
     });
@@ -1044,14 +1145,14 @@
     });
     // Esc and the Android back gesture fire "cancel" right before the dialog closes.
     dlg.addEventListener('cancel', dismissEditor);
-    // "close" comes later (Chrome waits for the next frame); it only catches a close nothing else handled.
+    // "close" comes later (Chrome waits for the next frame); it only catches a close nothing else handled,
+    // such as a back gesture the browser turns straight into a close.
     dlg.addEventListener('close', () => {
-      if (dlg.open) return; // a late event: the editor has been opened again since
-      const id = ui.editingId;
-      const exit = editorExit;
-      editorExit = null;
-      ui.editingId = null;
-      if (!exit && id) keepEditorChanges(id);
+      if (dlg.open || !editor || editor.exit) return; // handled already, or a late event of an earlier editor
+      const ed = editor;
+      ed.exit = 'kept';
+      returnFocus(ed.id);
+      keepEdits(ed, editorValues());
     });
 
     // Both dialogs: close button and click on the backdrop.
@@ -1071,12 +1172,17 @@
     // Toast: "Hoàn tác" button; it stays while the pointer or keyboard focus is on it.
     const toastEl = $('#toast');
     toastEl.querySelector('.toast-undo').addEventListener('click', runUndo);
-    const holdToast = () => clearTimeout(toastTimer);
-    const releaseToast = () => { if (toastEl.classList.contains('show')) armToastTimer(); };
-    toastEl.addEventListener('mouseenter', holdToast);
-    toastEl.addEventListener('focusin', holdToast);
-    toastEl.addEventListener('mouseleave', releaseToast);
-    toastEl.addEventListener('focusout', releaseToast);
+    const rearm = () => { if (toastEl.classList.contains('show')) armToastTimer(); };
+    toastEl.addEventListener('mouseenter', () => {
+      pointerOnToast = true;
+      clearTimeout(toastTimer);
+    });
+    toastEl.addEventListener('mouseleave', () => {
+      pointerOnToast = false;
+      rearm();
+    });
+    toastEl.addEventListener('focusin', () => clearTimeout(toastTimer));
+    toastEl.addEventListener('focusout', rearm); // focus moving elsewhere starts the countdown again
 
     // Another tab changed the data: follow it.
     window.addEventListener('storage', (e) => {
@@ -1090,7 +1196,10 @@
     // "Hôm nay" moves on at midnight.
     const refreshDay = () => { if (C.todayKey() !== ui.lastToday) render(); };
     setInterval(refreshDay, 60 * 1000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshDay(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) saveDraft();
+      else refreshDay();
+    });
     if (darkQuery && darkQuery.addEventListener) {
       darkQuery.addEventListener('change', () => { if (!state.prefs.theme) applyTheme(); });
     }

@@ -97,10 +97,11 @@
     return null;
   }
 
-  /** " #Khách  Hàng " → "khách-hàng" (a tag is one token, as in quick add) */
+  /** " #Khách  Hàng " → "khách-hàng": one token, as in quick add. Commas separate tags, so none is kept. */
   function cleanTag(v) {
     if (typeof v !== 'string' && typeof v !== 'number') return '';
-    return String(v).normalize('NFC').trim().replace(/^#+/, '').trim().replace(/\s+/g, '-').toLowerCase();
+    return String(v).normalize('NFC').replace(/,/g, ' ').replace(/^[\s#]+/, '').trim()
+      .replace(/\s+/g, '-').toLowerCase();
   }
   function uniqueTags(list) {
     const out = [];
@@ -420,21 +421,29 @@
   const serialize = (state) =>
     JSON.stringify({ app: 'quan-ly-cong-viec', version: 1, tasks: state.tasks, prefs: state.prefs });
 
+  function nsParam(search) {
+    try {
+      return new URLSearchParams(search || '').get('ns') || '';
+    } catch (e) {
+      return '';
+    }
+  }
   /** "?ns=Công Ty" → "công-ty": the name of a separate board kept in the same browser ("" = the main one). */
   function boardName(search) {
-    let ns = '';
-    try {
-      ns = new URLSearchParams(search || '').get('ns') || '';
-    } catch (e) {
-      ns = '';
-    }
-    return ns.normalize('NFC').trim().toLowerCase().replace(/\s+/g, '-')
-      .replace(/[^\p{L}\p{M}\p{N}_-]/gu, '').slice(0, 40);
+    const name = nsParam(search).normalize('NFC').trim().toLowerCase().replace(/\s+/g, '-')
+      .replace(/[^\p{L}\p{M}\p{N}_-]/gu, '');
+    return Array.from(name).slice(0, 40).join(''); // whole characters: half of one such as 𠀀 breaks the address
   }
   const storageKey = (search) => {
     const ns = boardName(search);
     return 'qlcv:v1' + (ns ? ':' + ns : '');
   };
+  /** Where the first version, which kept capitals and dropped accented letters, stored this board; or null. */
+  function legacyKey(search) {
+    const old = nsParam(search).replace(/[^\w-]/g, '').slice(0, 40);
+    const key = 'qlcv:v1:' + old;
+    return old && key !== storageKey(search) ? key : null;
+  }
 
   root.TaskCore = {
     STATUSES,
@@ -443,6 +452,6 @@
     dueInfo, listGroup, matchesSearch, matchesFilter, sortActive, sortDone,
     uid, createTask, withStatus, moveTask, topOrder,
     sanitizeTask, parseImport, mergeTasks, tagCounts, computeStats,
-    defaultPrefs, loadState, serialize, boardName, storageKey
+    defaultPrefs, loadState, serialize, boardName, storageKey, legacyKey
   };
 })(typeof window !== 'undefined' ? window : globalThis);

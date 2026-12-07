@@ -1,19 +1,20 @@
-/* Offline support. Network first, so a new version shows up at once. The last copy from the cache
-   when there is no connection, the server fails (5xx) or it takes more than a few seconds. */
-const CACHE = 'qlcv-v2';
-const SHELL = [
-  './', './index.html', './manifest.webmanifest',
-  './assets/style.css', './assets/theme.js', './assets/core.js', './assets/app.js',
-  './assets/icon.svg', './assets/icon-192.png'
-];
+/* Offline support, with every page made of files from one deploy.
+   - The page itself: network first, revalidated, so a new version shows up at once. The cached copy when
+     there is no connection, the server answers with an error, or it takes more than a few seconds.
+   - Its files carry the deploy's stamp (?v=…, written by tools/stamp.py) and come from the cache, which
+     only an install fills, all at once. A cached page finds its own files there; a newer page asks for
+     files of a newer stamp, which the network gives. */
+const VERSION = '055e66664f3a';
+const CACHE = 'qlcv-' + VERSION;
+const FILES = ['./index.html', './manifest.webmanifest', './assets/icon.svg', './assets/icon-192.png'];
+const VERSIONED = ['./assets/style.css', './assets/theme.js', './assets/core.js', './assets/app.js'];
+const SHELL = FILES.concat(VERSIONED.map((url) => url + '?v=' + VERSION));
+const PAGE = new URL('./index.html', self.location).href;
+const HOME = new URL('./', self.location).href;
 const SLOW_MS = 4000;
-// After the network failed or was slow, answer from the cache at once for a while, so the rest of the
-// page does not wait again and comes from the same (cached) version as the page itself.
-const PREFER_CACHE_MS = 10000;
-let preferCacheUntil = 0;
 
 self.addEventListener('install', (event) => {
-  // cache: 'reload' skips the HTTP cache, so the copy kept for offline use is the one just deployed.
+  // cache: 'reload' skips the HTTP cache, which may still hold the previous deploy for 10 minutes.
   event.waitUntil(
     caches.open(CACHE)
       .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
@@ -34,38 +35,37 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  const isPage = req.mode === 'navigate';
-  // Pages are kept without their query string (?ns=… boards share one copy).
-  const key = isPage ? url.origin + url.pathname : req;
-  const network = fetch(req);
-  // Keep a copy of every good answer, even one that arrives after the cache has already answered.
-  event.waitUntil(network.then((res) => {
-    if (res.status < 500) preferCacheUntil = 0;
-    if (!res.ok || res.type !== 'basic') return undefined;
-    const copy = res.clone();
-    return caches.open(CACHE).then((cache) => cache.put(key, copy));
-  }).catch(() => undefined));
-  event.respondWith(respond(network, key, isPage));
+  if (req.mode === 'navigate') {
+    const path = url.origin + url.pathname; // ?ns=… boards are all the same page
+    if (path === HOME || path === PAGE) event.respondWith(page(req));
+    return; // any other page (such as the tests) goes to the network as usual
+  }
+  event.respondWith(fromCache(req).then((hit) => hit || fetch(req)));
 });
 
-async function respond(network, key, isPage) {
-  const cached = await caches.match(key, { ignoreSearch: isPage });
-  if (!cached) {
-    try {
-      return await network;
-    } catch (err) {
-      const shell = isPage ? await caches.match('./index.html') : null;
-      return shell || Response.error();
-    }
+/** The cached copy, or undefined: also when Cache Storage cannot be read, so the network still works. */
+async function fromCache(req) {
+  try {
+    return await caches.match(req, { cacheName: CACHE });
+  } catch (err) {
+    return undefined;
   }
-  if (Date.now() < preferCacheUntil) return cached;
+}
+
+async function page(req) {
+  // Revalidated: a copy of the last deploy's page in the HTTP cache would ask for files of its own stamp.
+  const network = fetch(new Request(req, { cache: 'no-cache' }));
+  network.catch(() => undefined); // failing after the cache has answered is not an error
+  const cached = await fromCache(PAGE);
+  if (!cached) return network;
   const slow = new Promise((resolve) => setTimeout(resolve, SLOW_MS, null));
   try {
     const res = await Promise.race([network, slow]);
-    if (res && res.status < 500) return res;
+    // A redirect is followed (the site has moved). Any other answer that is not OK, a server error or
+    // a page gone (404), gets the copy that works: it can still show and export the data.
+    if (res && (res.ok || res.type === 'opaqueredirect')) return res;
   } catch (err) {
-    // offline
+    // no connection
   }
-  preferCacheUntil = Date.now() + PREFER_CACHE_MS;
   return cached;
 }

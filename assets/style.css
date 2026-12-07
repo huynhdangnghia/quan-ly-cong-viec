@@ -13,6 +13,7 @@
   --surface-3: #e1e4ed;
   --border: #dfe2ea;
   --border-strong: #c7ccd8;
+  --check-ring: #83899a; /* 3:1 on every card background, as a control's edge needs */
   --text: #1b1f2a;
   --muted: #5d6476;
   --faint: #646b7e;
@@ -48,6 +49,7 @@
   --surface-3: #2a303c;
   --border: #2a2f3b;
   --border-strong: #3c4252;
+  --check-ring: #636a7c;
   --text: #e6e8ee;
   --muted: #a3aabb;
   --faint: #8a92a6;
@@ -528,7 +530,7 @@ main { flex: 1; padding-top: 20px; padding-bottom: 28px; }
   height: 20px;
   margin: 1px 0 0;
   background: var(--surface) center / 13px no-repeat;
-  border: 2px solid var(--border-strong);
+  border: 2px solid var(--check-ring);
   border-radius: 50%;
   cursor: pointer;
   transition: background-color .15s, border-color .15s;
@@ -873,13 +875,21 @@ textarea { min-height: 84px; resize: vertical; }
     margin: -9px -9px -9px -10px;
     border: 9px solid transparent;
     background-clip: padding-box;
-    box-shadow: inset 0 0 0 2px var(--border-strong);
+    box-shadow: inset 0 0 0 2px var(--check-ring);
   }
   .card-check:hover { border-color: transparent; }
   .card-check:checked { border-color: transparent; box-shadow: inset 0 0 0 2px var(--green); }
+  .card-check:focus-visible { outline-offset: -7px; } /* around the drawn circle, not the whole hit area */
   .card-act { width: 40px; height: 40px; margin: -10px -8px -10px 0; }
   /* iOS zooms the page into any field under 16px. */
   input, select, textarea { font-size: 16px !important; }
+}
+
+/* High contrast (Windows): the card checkbox keeps its own colours. Forced colours would paint its
+   transparent touch border as a thick ring, drop its inset ring and turn the green behind the tick into
+   the page colour, so a ticked box would look empty. */
+@media (forced-colors: active) {
+  .card-check { forced-color-adjust: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
