@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <title>Quản lý công việc</title>
+  <meta name="description" content="Quản lý công việc đơn giản, hiệu quả: bảng Kanban, danh sách theo hạn chót, nhập nhanh bằng @ngày !ưu-tiên #nhãn. Dữ liệu lưu ngay trên trình duyệt của bạn.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f5f9">
+  <meta name="apple-mobile-web-app-title" content="Công việc">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/theme.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./">
+        <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+          <defs>
+            <linearGradient id="logo-g" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#6366f1"/>
+              <stop offset="1" stop-color="#8b5cf6"/>
+            </linearGradient>
+          </defs>
+          <rect width="64" height="64" rx="16" fill="url(#logo-g)"/>
+          <path d="M15.5 23.5l5 5 9-10" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M36 23.5h13" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+          <circle cx="21.5" cy="42" r="5" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="3.6"/>
+          <path d="M36 42h13" stroke="#fff" stroke-opacity=".7" stroke-width="5" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">Quản lý công việc</span>
+      </a>
+
+      <div class="view-switch" role="group" aria-label="Kiểu hiển thị">
+        <button id="view-board" type="button" aria-pressed="true" title="Xem dạng bảng (B)">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="5" height="16" rx="1.5"/><rect x="10.5" y="4" width="5" height="11" rx="1.5"/><rect x="17.5" y="4" width="3.5" height="7" rx="1.5"/></svg>
+          <span>Bảng</span>
+        </button>
+        <button id="view-list" type="button" aria-pressed="false" title="Xem dạng danh sách (L)">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01"/></svg>
+          <span>Danh sách</span>
+        </button>
+      </div>
+
+      <label class="search">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
+        <input id="search" type="search" placeholder="Tìm việc…" aria-label="Tìm việc" autocomplete="off" spellcheck="false">
+        <kbd>/</kbd>
+      </label>
+
+      <button id="theme-toggle" class="icon-btn" type="button" aria-pressed="false" aria-label="Giao diện tối" title="Giao diện sáng / tối">
+        <svg class="ic moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+        <svg class="ic sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg>
+      </button>
+
+      <div class="menu">
+        <button id="menu-btn" class="icon-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu" aria-label="Tùy chọn khác" title="Tùy chọn khác">
+          <svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+        </button>
+        <div id="menu" class="menu-pop" hidden>
+          <button type="button" data-action="export">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+            <span>Xuất dữ liệu (sao lưu JSON)</span>
+            <small id="last-export"></small>
+          </button>
+          <button type="button" data-action="import">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5v-11M7.5 9 12 4.5 16.5 9M5 19.5h14"/></svg>
+            <span>Nhập dữ liệu từ file…</span>
+          </button>
+          <button type="button" data-action="clear-done">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l1 13h9l1-13M9.5 7V4.5h5V7"/></svg>
+            <span>Xóa các việc đã xong</span>
+          </button>
+          <hr>
+          <button type="button" data-action="help">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/></svg>
+            <span>Phím tắt &amp; cú pháp nhập nhanh</span>
+          </button>
+        </div>
+        <input id="import-file" type="file" accept="application/json,.json" hidden>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="capture" aria-label="Thêm việc mới">
+      <form id="quick-add" autocomplete="off">
+        <svg class="ic plus" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <input id="quick-input" type="text" maxlength="300" enterkeyhint="done"
+               placeholder="Thêm việc mới… vd: Gửi báo cáo @mai !cao #dự-án"
+               aria-label="Thêm việc mới" aria-describedby="quick-preview">
+        <button type="submit" class="btn primary">Thêm</button>
+      </form>
+      <div id="quick-preview" class="preview" aria-live="polite"></div>
+    </section>
+
+    <section class="toolbar" aria-label="Bộ lọc">
+      <div class="filters" role="group" aria-label="Lọc việc">
+        <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">Tất cả</button>
+        <button type="button" class="filter-chip" data-filter="today" aria-pressed="false">Hôm nay <span class="count"></span></button>
+        <button type="button" class="filter-chip" data-filter="week" aria-pressed="false">7 ngày tới <span class="count"></span></button>
+        <button type="button" class="filter-chip" data-filter="overdue" aria-pressed="false">Quá hạn <span class="count"></span></button>
+        <button type="button" class="filter-chip" data-filter="high" aria-pressed="false">Ưu tiên cao <span class="count"></span></button>
+      </div>
+      <div id="tag-filters" class="tag-filters" role="group" aria-label="Lọc theo nhãn" hidden></div>
+      <label class="sort">
+        <span>Sắp xếp</span>
+        <select id="sort">
+          <option value="manual">Thủ công (kéo thả)</option>
+          <option value="priority">Theo ưu tiên</option>
+          <option value="due">Theo hạn chót</option>
+        </select>
+      </label>
+    </section>
+
+    <section id="stats" class="stats" aria-label="Tổng quan"></section>
+
+    <section id="board" class="board" aria-label="Bảng công việc" hidden>
+      <div class="column" data-status="todo">
+        <header class="column-head"><h2>Cần làm</h2><span class="column-count">0</span></header>
+        <div class="cards" data-status="todo"></div>
+      </div>
+      <div class="column" data-status="doing">
+        <header class="column-head">
+          <h2>Đang làm</h2><span class="column-count">0</span>
+          <span class="wip" title="Nên giữ tối đa 3 việc đang làm cùng lúc để tập trung">hơi nhiều</span>
+        </header>
+        <div class="cards" data-status="doing"></div>
+      </div>
+      <div class="column" data-status="done">
+        <header class="column-head">
+          <h2>Xong</h2><span class="column-count">0</span>
+          <button type="button" class="link-btn" data-action="clear-done" title="Xóa các việc đã xong (có thể hoàn tác)">Dọn</button>
+        </header>
+        <div class="cards" data-status="done"></div>
+      </div>
+    </section>
+
+    <section id="list" class="list" aria-label="Danh sách công việc" hidden></section>
+
+    <section id="empty" class="empty" hidden>
+      <div class="empty-card">
+        <svg class="empty-art" viewBox="0 0 120 96" aria-hidden="true">
+          <rect x="8" y="10" width="104" height="76" rx="14" class="ea-bg"/>
+          <rect x="22" y="26" width="76" height="14" rx="7" class="ea-row"/>
+          <rect x="22" y="48" width="76" height="14" rx="7" class="ea-row"/>
+          <circle cx="31" cy="33" r="4" class="ea-dot"/>
+          <path d="M28.5 55l2 2 3.5-4" class="ea-check"/>
+          <rect x="40" y="31" width="44" height="4" rx="2" class="ea-line"/>
+          <rect x="40" y="53" width="34" height="4" rx="2" class="ea-line"/>
+        </svg>
+        <h2>Bắt đầu nào!</h2>
+        <p>Gõ việc cần làm vào ô phía trên rồi nhấn <kbd>Enter</kbd>. Có thể đặt hạn, ưu tiên và nhãn ngay khi gõ:</p>
+        <ul class="syntax">
+          <li><code>Gửi báo cáo @mai !cao #dự-án</code></li>
+          <li><code>@hn</code> <code>@mai</code> <code>@t6</code> <code>@cn</code> <code>@25/12</code> <code>@+3</code> → hạn chót</li>
+          <li><code>!cao</code> <code>!tb</code> <code>!thấp</code> → mức ưu tiên</li>
+          <li><code>#nhãn</code> → gom việc theo dự án, khách hàng…</li>
+        </ul>
+        <div class="empty-actions">
+          <button type="button" class="btn primary" data-action="focus-add">Thêm việc đầu tiên</button>
+          <button type="button" class="btn ghost" data-action="sample">Xem thử với việc mẫu</button>
+        </div>
+        <p class="muted">Dữ liệu được lưu ngay trên trình duyệt này, không gửi đi đâu cả.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    Dữ liệu chỉ nằm trên trình duyệt này. Muốn sao lưu hoặc chuyển sang máy khác thì dùng <b>Xuất dữ liệu</b> trong menu
+    <span aria-hidden="true">⋯</span> · <a href="https://github.com/huynhdangnghia/quan-ly-cong-viec">Mã nguồn</a>
+  </footer>
+
+  <dialog id="task-dialog" aria-labelledby="task-dialog-title">
+    <form id="task-form" class="dlg" method="dialog" novalidate>
+      <header class="dlg-head">
+        <h2 id="task-dialog-title">Chi tiết công việc</h2>
+        <button type="button" class="icon-btn sm" data-close aria-label="Đóng">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+        </button>
+      </header>
+      <div class="dlg-body">
+        <label class="field">
+          <span class="label">Tên công việc</span>
+          <input id="f-title" type="text" maxlength="300" required autocomplete="off">
+        </label>
+        <div class="field">
+          <span class="label" id="lbl-status">Trạng thái</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-status">
+            <label><input type="radio" name="status" value="todo"><span>Cần làm</span></label>
+            <label><input type="radio" name="status" value="doing"><span>Đang làm</span></label>
+            <label><input type="radio" name="status" value="done"><span>Xong</span></label>
+          </div>
+        </div>
+        <div class="field">
+          <span class="label" id="lbl-prio">Ưu tiên</span>
+          <div class="seg prio-seg" role="radiogroup" aria-labelledby="lbl-prio">
+            <label><input type="radio" name="priority" value="0"><span>Không</span></label>
+            <label class="p1"><input type="radio" name="priority" value="1"><span>Thấp</span></label>
+            <label class="p2"><input type="radio" name="priority" value="2"><span>Trung bình</span></label>
+            <label class="p3"><input type="radio" name="priority" value="3"><span>Cao</span></label>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="f-due">Hạn chót</label>
+          <div class="due-row">
+            <input id="f-due" type="date">
+            <div class="due-quick">
+              <button type="button" data-due="today">Hôm nay</button>
+              <button type="button" data-due="tomorrow">Ngày mai</button>
+              <button type="button" data-due="nextweek">Tuần sau</button>
+              <button type="button" data-due="clear">Bỏ hạn</button>
+            </div>
+          </div>
+        </div>
+        <label class="field">
+          <span class="label">Nhãn <small>(cách nhau bằng dấu phẩy)</small></span>
+          <input id="f-tags" type="text" placeholder="vd: dự-án, khách-hàng" autocomplete="off">
+        </label>
+        <div class="field">
+          <span class="label">Các bước nhỏ</span>
+          <ul id="f-checklist" class="checklist"></ul>
+          <input id="f-check-new" type="text" placeholder="+ Thêm bước… (Enter)" autocomplete="off" aria-label="Thêm bước mới">
+        </div>
+        <label class="field">
+          <span class="label">Ghi chú</span>
+          <textarea id="f-notes" rows="4" placeholder="Chi tiết, đường link, người liên quan…"></textarea>
+        </label>
+        <p id="f-meta" class="meta"></p>
+      </div>
+      <footer class="dlg-foot">
+        <button type="button" id="f-delete" class="btn danger-ghost">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l1 13h9l1-13M9.5 7V4.5h5V7"/></svg>
+          Xóa
+        </button>
+        <span class="spacer"></span>
+        <button type="button" id="f-cancel" class="btn ghost">Hủy</button>
+        <button type="submit" id="f-save" class="btn primary">Lưu <kbd>Ctrl ↵</kbd></button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 id="help-title">Phím tắt &amp; cú pháp nhập nhanh</h2>
+        <button type="button" class="icon-btn sm" data-close aria-label="Đóng">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+        </button>
+      </header>
+      <div class="dlg-body help-body">
+        <section>
+          <h3>Nhập nhanh trong ô “Thêm việc mới”</h3>
+          <table>
+            <tr><td><code>@hn</code> <code>@mai</code> <code>@mốt</code></td><td>Hôm nay · ngày mai · ngày kia</td></tr>
+            <tr><td><code>@t2</code> … <code>@t7</code> <code>@cn</code></td><td>Thứ gần nhất (tính cả hôm nay)</td></tr>
+            <tr><td><code>@tuần-sau</code> <code>@cuối-tuần</code></td><td>Thứ 2 tuần sau · thứ 7 tuần này</td></tr>
+            <tr><td><code>@25/12</code> <code>@25/12/2027</code> <code>@+3</code></td><td>Ngày cụ thể · 3 ngày nữa</td></tr>
+            <tr><td><code>!cao</code> <code>!tb</code> <code>!thấp</code></td><td>Mức ưu tiên (cũng nhận <code>!gấp</code>, <code>!1</code> <code>!2</code> <code>!3</code>)</td></tr>
+            <tr><td><code>#nhãn</code></td><td>Gắn nhãn, ví dụ <code>#khách-hàng</code></td></tr>
+          </table>
+        </section>
+        <section>
+          <h3>Phím tắt</h3>
+          <table>
+            <tr><td><kbd>N</kbd></td><td>Thêm việc mới</td></tr>
+            <tr><td><kbd>/</kbd></td><td>Tìm kiếm (không cần gõ dấu)</td></tr>
+            <tr><td><kbd>B</kbd> · <kbd>L</kbd></td><td>Xem dạng Bảng · Danh sách</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Di chuyển giữa các thẻ</td></tr>
+            <tr><td><kbd>Enter</kbd></td><td>Mở thẻ đang chọn</td></tr>
+            <tr><td><kbd>X</kbd></td><td>Đánh dấu xong / chưa xong</td></tr>
+            <tr><td><kbd>S</kbd></td><td>Bắt đầu làm / đưa về Cần làm</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>Xóa thẻ (có thể hoàn tác)</td></tr>
+            <tr><td><kbd>Ctrl</kbd> + <kbd>Enter</kbd></td><td>Lưu khi đang sửa thẻ</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Đóng hộp thoại · xóa ô tìm kiếm</td></tr>
+          </table>
+        </section>
+        <section>
+          <h3>Dữ liệu của bạn</h3>
+          <p>Mọi thứ được lưu trong trình duyệt này (localStorage), không gửi lên máy chủ nào. Mỗi trình duyệt, mỗi thiết bị có dữ liệu riêng.
+            Hãy <b>Xuất dữ liệu</b> định kỳ để sao lưu, và dùng <b>Nhập dữ liệu</b> để chuyển sang máy khác (việc trùng sẽ giữ bản sửa sau cùng).
+            Trên iPhone, nên “Thêm vào MH chính” để Safari không tự xóa dữ liệu khi lâu không mở.</p>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span class="toast-msg"></span>
+    <button type="button" class="toast-undo" hidden>Hoàn tác</button>
+  </div>
+
+  <script src="assets/core.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
